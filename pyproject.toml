@@ -1,0 +1,63 @@
+[project]
+name = "mergen"
+version = "0.1.0"
+description = "Local-first, evidence-backed financial disclosure and fund research engine."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic>=2.7",
+    "pyyaml>=6.0",
+    "httpx>=0.27",
+    "rapidfuzz>=3.9",
+    "numpy>=2.0",
+    "scipy>=1.14",
+    "networkx>=3.3",
+    "typer>=0.12",
+    "rich>=13.7",
+    "mcp>=1.0",
+]
+
+[project.optional-dependencies]
+ml = [
+    "scikit-learn>=1.5",
+]
+parse-html = [
+    "selectolax>=0.3",
+]
+parse-pdf = [
+    "pdfplumber>=0.11",
+]
+parse-xlsx = [
+    "openpyxl>=3.1",
+]
+adapters-tr = [
+    "mergen[parse-html,parse-pdf,parse-xlsx]",
+]
+dev = [
+    "pytest>=8.2",
+    "ruff>=0.6",
+    "mypy>=1.11",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mergen"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "T20"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = false
+warn_unused_ignores = true
+disallow_untyped_defs = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

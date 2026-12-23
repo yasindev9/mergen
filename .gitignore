@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+
+# Tool caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# mergen local workspace & raw third-party data (never commit!)
+workspace.db
+workspace.db-wal
+workspace.db-shm
+imports/
+exports/
+logs/
+cache/
+data/
+experiments/raw/
+
+# Secrets & environment
+.env
+.env.*
+!.env.example
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
