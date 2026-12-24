@@ -29,6 +29,9 @@ experiments/raw/
 .env.*
 !.env.example
 
+# Temporarily ignored until final release docs
+/README.md
+
 # IDE / OS
 .vscode/
 .idea/
