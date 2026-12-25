@@ -1,0 +1,55 @@
+"""Core domain layer: errors, deterministic IDs, and Pydantic models."""
+
+from mergen.domain.errors import (
+    AdapterBlockedError,
+    AdapterTransientError,
+    ConfigError,
+    EngineError,
+    ManifestError,
+    NotApplicableError,
+    ReadOnlyViolationError,
+    RecordValidationError,
+    StorageError,
+)
+from mergen.domain.ids import compute_content_hash, deterministic_id, normalize_name_tr
+from mergen.domain.models import (
+    DerivedMetric,
+    Edge,
+    Entity,
+    EntityAlias,
+    EntityReview,
+    Event,
+    Evidence,
+    Observation,
+    RawRecord,
+    SyncRun,
+    SyncState,
+    utc_now_iso,
+)
+
+__all__ = [
+    "AdapterBlockedError",
+    "AdapterTransientError",
+    "ConfigError",
+    "DerivedMetric",
+    "Edge",
+    "EngineError",
+    "Entity",
+    "EntityAlias",
+    "EntityReview",
+    "Event",
+    "Evidence",
+    "ManifestError",
+    "NotApplicableError",
+    "Observation",
+    "RawRecord",
+    "ReadOnlyViolationError",
+    "RecordValidationError",
+    "StorageError",
+    "SyncRun",
+    "SyncState",
+    "compute_content_hash",
+    "deterministic_id",
+    "normalize_name_tr",
+    "utc_now_iso",
+]

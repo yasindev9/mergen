@@ -39,6 +39,9 @@ dev = [
     "mypy>=1.11",
 ]
 
+[project.scripts]
+mergen = "mergen.cli.app:app"
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
