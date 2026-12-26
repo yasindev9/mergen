@@ -292,4 +292,4 @@ def test_cli_help_lists_sync_and_parse() -> None:
     assert res.exit_code == 0
     assert "mergen sync" in res.stdout
     assert "mergen parse" in res.stdout
-    assert "1B Hazır" in res.stdout
+    assert "Hazır" in res.stdout

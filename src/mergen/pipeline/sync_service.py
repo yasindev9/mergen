@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -141,10 +142,16 @@ def run_sync(
     if dry_run:
         chunks = chunk_date_ranges(resolved_since, resolved_until, max_days=28)
         for adapter in adapters:
+            if adapter.manifest.id == "tr_tefas":
+                planned_chunks = len(chunks)
+            elif adapter.manifest.id == "tr_spk":
+                planned_chunks = resolved_until.year - resolved_since.year + 1
+            else:
+                planned_chunks = 2
             res = AdapterSyncResult(
                 adapter_id=adapter.manifest.id,
                 status="dry_run",
-                chunks=len(chunks) if adapter.manifest.id == "tr_tefas" else 2,
+                chunks=planned_chunks,
             )
             summary.results.append(res)
             if on_adapter_done:
@@ -160,7 +167,7 @@ def run_sync(
         run_id = deterministic_id(
             "run",
             "sync",
-            started_at,
+            time.time_ns(),
             resolved_fund,
             resolved_since.isoformat(),
             resolved_until.isoformat(),

@@ -63,7 +63,7 @@ warn_unused_ignores = true
 disallow_untyped_defs = true
 
 [[tool.mypy.overrides]]
-module = ["yaml"]
+module = ["yaml", "pdfplumber"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

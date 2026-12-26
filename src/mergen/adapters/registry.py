@@ -10,6 +10,7 @@ from pydantic import ValidationError
 
 from mergen.adapters.base import AdapterManifest, BaseAdapter
 from mergen.adapters.tr.evds.adapter import EvdsAdapter
+from mergen.adapters.tr.spk.adapter import SpkAdapter
 from mergen.adapters.tr.tefas.adapter import TefasAdapter
 from mergen.domain.errors import ConfigError, ManifestError
 
@@ -40,7 +41,11 @@ def load_manifest(path: Path) -> AdapterManifest:
 
 def discover_builtin_manifests() -> dict[str, AdapterManifest]:
     """Return manifests for all currently implemented built-in adapters."""
-    paths = (TefasAdapter.manifest_path(), EvdsAdapter.manifest_path())
+    paths = (
+        TefasAdapter.manifest_path(),
+        EvdsAdapter.manifest_path(),
+        SpkAdapter.manifest_path(),
+    )
     manifests: dict[str, AdapterManifest] = {}
     for path in paths:
         manifest = load_manifest(path)
@@ -80,5 +85,9 @@ def load_enabled_adapters(
                     rate_limit_rps=rate_limit,
                     transport=transport,
                 )
+            )
+        elif adapter_id == "tr_spk":
+            adapters.append(
+                SpkAdapter(manifest, rate_limit_rps=rate_limit, transport=transport)
             )
     return adapters

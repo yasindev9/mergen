@@ -51,13 +51,13 @@ def _render_help() -> None:
         ),
         (
             "mergen sync [2026/06] [--fund RBH]",
-            "[green]1B Hazır[/green]",
-            "Ham veriyi raw_records katmanına indirir (TEFAS + EVDS3)",
+            "[green]1C Hazır[/green]",
+            "Ham veriyi raw_records katmanına indirir (TEFAS + EVDS3 + SPK)",
         ),
         (
             "mergen parse [--reparse]",
-            "[green]1B Hazır[/green]",
-            "İnternetsiz olarak ham veriyi düğüm ve ölçümlere işler",
+            "[green]1C Hazır[/green]",
+            "İnternetsiz olarak ham veriyi düğüm, olay ve ölçümlere işler",
         ),
         (
             "mergen analyze RBH [6m]",

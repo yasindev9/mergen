@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass
 
 from mergen.adapters.registry import load_enabled_adapters
@@ -68,7 +69,7 @@ def run_parse(
 
     adapters = {
         a.manifest.id: a
-        for a in load_enabled_adapters(adapter_ids or ["tr_tefas", "tr_evds"])
+        for a in load_enabled_adapters(adapter_ids or ["tr_tefas", "tr_evds", "tr_spk"])
     }
     conn = open_write_connection(paths.db_path)
     try:
@@ -81,7 +82,13 @@ def run_parse(
         state_repo = SyncStateRepository(conn)
 
         started_at = utc_now_iso()
-        run_id = deterministic_id("run", "parse", started_at, reparse, ",".join(sorted(adapters)))
+        run_id = deterministic_id(
+            "run",
+            "parse",
+            time.time_ns(),
+            reparse,
+            ",".join(sorted(adapters)),
+        )
         state_repo.start_run(
             SyncRun(
                 run_id=run_id,
