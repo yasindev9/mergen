@@ -5,7 +5,7 @@ from __future__ import annotations
 import calendar
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -84,7 +84,12 @@ class KapPdrAdapter:
         until: date,
         fund_code: str | None = None,
         fetched_at: str | None = None,
+        existing_ids: set[str] | None = None,
+        on_progress: Callable[[str], None] | None = None,
+        target_companies: list[dict[str, str]] | None = None,
     ) -> Iterator[RawRecord]:
+        del target_companies
+        seen_existing = existing_ids or set()
         code = (fund_code or "RBH").strip().upper()
         fund_oid = KNOWN_FUND_OIDS.get(code)
         if not fund_oid:
@@ -112,6 +117,7 @@ class KapPdrAdapter:
             if not isinstance(items, list):
                 return
 
+            matching_entries: list[tuple[int, str, str, dict[str, Any]]] = []
             for entry in items:
                 basic = entry.get("disclosureBasic") if isinstance(entry, dict) else None
                 if not isinstance(basic, dict):
@@ -120,15 +126,29 @@ class KapPdrAdapter:
                 year = basic.get("year")
                 donem = basic.get("donem")
                 pub_raw = str(basic.get("publishDate") or "")
-                summary = str(basic.get("summary") or basic.get("title") or "").strip()
                 if not isinstance(disc_index, int) or not year or not donem:
                     continue
-
                 effective_date = _period_end_date(int(year), int(donem))
                 published_at = _parse_kap_publish_date(pub_raw)
                 if effective_date < since_iso or effective_date > until_iso:
                     continue
+                matching_entries.append((disc_index, effective_date, published_at, basic))
 
+            total = len(matching_entries)
+            for idx, (disc_index, effective_date, published_at, basic) in enumerate(
+                matching_entries, start=1
+            ):
+                source_rec_id = f"pdr:{code}:{effective_date}"
+                if source_rec_id in seen_existing:
+                    if on_progress:
+                        on_progress(
+                            f"[tr_kap] {idx}/{total} {effective_date} zaten mevcut, atlandı"
+                        )
+                    continue
+
+                summary = str(basic.get("summary") or basic.get("title") or "").strip()
+                if on_progress:
+                    on_progress(f"[tr_kap] {idx}/{total} {effective_date} PDF indiriliyor...")
                 detail_url = f"{BASE_URL}/tr/Bildirim/{disc_index}"
                 detail_resp = client.get(detail_url)
                 matches = sorted(set(_DOWNLOAD_LINK_RE.findall(detail_resp.text)))
@@ -140,7 +160,17 @@ class KapPdrAdapter:
 
                 pdf_resp = client.get(pdf_url)
                 clean_pdf = strip_java_pdf_wrapper(pdf_resp.content)
-                method, page_count, rows = extract_pdr_rows(clean_pdf)
+
+                def _report_ocr(
+                    msg: str,
+                    _i: int = idx,
+                    _t: int = total,
+                    _d: str = effective_date,
+                ) -> None:
+                    if on_progress:
+                        on_progress(f"[tr_kap] {_i}/{_t} {_d} {msg}")
+
+                method, page_count, rows = extract_pdr_rows(clean_pdf, on_progress=_report_ocr)
 
                 payload = json.dumps(
                     {
@@ -163,7 +193,7 @@ class KapPdrAdapter:
                 yield RawRecord.create(
                     adapter_id=self.manifest.id,
                     slot="fund_data",
-                    source_record_id=f"pdr:{code}:{effective_date}",
+                    source_record_id=source_rec_id,
                     source_url=detail_url,
                     payload_format="pdf_text",
                     payload=payload,
@@ -234,10 +264,13 @@ class KapPdrAdapter:
         batch.evidence_links.append(("event", report_event.id, report_evd.id))
 
         for h in holdings:
+            # Key company identity by ISIN so occasional OCR ticker glitches
+            # across months map to the same canonical entity.
             company = Entity.create(
                 entity_type="company",
                 canonical_name=h.issuer_name,
                 primary_code=h.ticker,
+                unique_key=h.isin,
                 created_from_raw_id=raw.id,
                 created_at=raw.fetched_at,
             )
@@ -247,6 +280,16 @@ class KapPdrAdapter:
                     source_entity_id=company.id,
                     canonical_entity_id=company.id,
                     alias_text=h.isin,
+                    match_method="exact_code",
+                    match_score=1.0,
+                    created_at=raw.fetched_at,
+                )
+            )
+            batch.aliases.append(
+                EntityAlias.create(
+                    source_entity_id=company.id,
+                    canonical_entity_id=company.id,
+                    alias_text=h.ticker,
                     match_method="exact_code",
                     match_score=1.0,
                     created_at=raw.fetched_at,

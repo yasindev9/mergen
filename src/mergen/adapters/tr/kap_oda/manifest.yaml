@@ -1,0 +1,14 @@
+id: tr_kap_oda
+slots:
+  - disclosure
+adapter_version: "0.1.0"
+schema_version: "1.0"
+entrypoint: "mergen.adapters.tr.kap_oda.adapter:KapOdaAdapter"
+mode: api
+source_name: "KAP (Portföy Şirketleri Özel Durum Açıklamaları)"
+source_base_url: "https://www.kap.org.tr"
+rate_limit_rps: 0.5
+supports_incremental: true
+required_env_vars: []
+optional_extras: []
+license_notes: "Kamuya açık resmî şirket bildirimleri; nazik hız sınırı uygulanır."

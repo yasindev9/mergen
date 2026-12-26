@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Literal, Protocol
@@ -71,6 +71,9 @@ class BaseAdapter(Protocol):
         until: date,
         fund_code: str | None = None,
         fetched_at: str | None = None,
+        existing_ids: set[str] | None = None,
+        on_progress: Callable[[str], None] | None = None,
+        target_companies: list[dict[str, str]] | None = None,
     ) -> Iterator[RawRecord]: ...
 
     def parse_raw(self, raw: RawRecord) -> ParsedBatch: ...

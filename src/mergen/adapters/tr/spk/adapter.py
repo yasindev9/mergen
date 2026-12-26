@@ -5,7 +5,7 @@ from __future__ import annotations
 import io
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
@@ -242,8 +242,12 @@ class SpkAdapter:
         until: date,
         fund_code: str | None = None,
         fetched_at: str | None = None,
+        existing_ids: set[str] | None = None,
+        on_progress: Callable[[str], None] | None = None,
+        target_companies: list[dict[str, str]] | None = None,
     ) -> Iterator[RawRecord]:
-        del fund_code  # Weekly bulletins are shared across all entities.
+        del fund_code, target_companies  # Weekly bulletins are shared across all entities.
+        seen_existing = existing_ids or set()
         ts = fetched_at or utc_now_iso()
         since_iso = since.isoformat()
         until_iso = until.isoformat()
@@ -272,6 +276,13 @@ class SpkAdapter:
                         if num in seen_nums:
                             continue
                         seen_nums.add(num)
+                        candidate_id = f"spk:{year}/{num}"
+                        if candidate_id in seen_existing:
+                            if on_progress:
+                                on_progress(f"[tr_spk] {candidate_id} zaten mevcut, atlandı")
+                            continue
+                        if on_progress:
+                            on_progress(f"[tr_spk] {candidate_id} indiriliyor...")
                         pdf_resp = client.get(pdf_url)
                         if pdf_resp.status_code != 200 or pdf_resp.content[:4] != b"%PDF":
                             continue

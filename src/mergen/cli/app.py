@@ -8,6 +8,7 @@ from typing import Annotated
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
@@ -52,7 +53,7 @@ def _render_help() -> None:
         (
             "mergen sync [2026/06] [--fund RBH]",
             "[green]Hazır[/green]",
-            "Ham veriyi indirir (TEFAS + EVDS3 + SPK + KAP PDR)",
+            "Ham veriyi indirir (TEFAS + EVDS3 + SPK + KAP PDR/ÖDA)",
         ),
         (
             "mergen parse [--reparse]",
@@ -158,15 +159,15 @@ def sync_command(
         paths = resolve_workspace_path(workspace)
         parsed_since = parse_since_arg(since) if since else None
         parsed_until = date.fromisoformat(until) if until else None
-        with console.status("[cyan]Ham veriler indiriliyor...[/cyan]"):
-            summary = run_sync(
-                paths,
-                since=parsed_since,
-                until=parsed_until,
-                fund_code=fund,
-                adapter_ids=adapter,
-                dry_run=dry_run,
-            )
+        summary = run_sync(
+            paths,
+            since=parsed_since,
+            until=parsed_until,
+            fund_code=fund,
+            adapter_ids=adapter,
+            dry_run=dry_run,
+            on_progress=lambda msg: console.print(f"  [dim]{escape(msg)}[/dim]"),
+        )
     except (EngineError, ValueError) as exc:
         code = exc.code if isinstance(exc, EngineError) else "config_error"
         msg = exc.message if isinstance(exc, EngineError) else str(exc)

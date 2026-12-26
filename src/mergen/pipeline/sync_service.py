@@ -16,6 +16,8 @@ import httpx
 
 from mergen.adapters.base import chunk_date_ranges
 from mergen.adapters.registry import load_enabled_adapters
+from mergen.adapters.tr.kap.ocr import OcrRow
+from mergen.adapters.tr.kap.pdr_parser import parse_pdr_rows
 from mergen.config import WorkspacePaths, load_env_file
 from mergen.domain.errors import ConfigError, EngineError
 from mergen.domain.ids import deterministic_id
@@ -88,6 +90,46 @@ def _merged_env(env_path: Path | None) -> dict[str, str]:
     return merged
 
 
+def _collect_target_companies_from_raw(
+    raw_repo: RawRecordRepository,
+    *,
+    fund_code: str,
+) -> list[dict[str, str]]:
+    """Collect ISIN -> candidate tickers directly from raw KAP PDR records.
+
+    Reading from raw_records lets a fresh workspace run `sync` -> `parse` in one pass
+    without needing `parse` between Wave 1 (PDR) and Wave 2 (company ODA).
+    """
+    candidates_by_isin: dict[str, list[str]] = {}
+    all_pdrs = []
+    for status in ("pending", "parsed"):
+        all_pdrs.extend(raw_repo.list_by_status(status, adapter_id="tr_kap", limit=500))
+
+    prefix = f"pdr:{fund_code}:"
+    for raw in all_pdrs:
+        if not raw.source_record_id.startswith(prefix):
+            continue
+        try:
+            payload = json.loads(raw.payload)
+            ocr_rows = [
+                OcrRow.from_dict(r) for r in payload.get("rows") or [] if isinstance(r, dict)
+            ]
+            holdings, _ = parse_pdr_rows(ocr_rows)
+        except Exception:  # noqa: BLE001
+            continue
+        for h in holdings:
+            if not h.is_equity:
+                continue
+            bucket = candidates_by_isin.setdefault(h.isin, [])
+            if h.ticker and h.ticker not in bucket:
+                bucket.append(h.ticker)
+
+    return [
+        {"isin": isin, "tickers": ",".join(tickers)}
+        for isin, tickers in sorted(candidates_by_isin.items())
+    ]
+
+
 def run_sync(
     paths: WorkspacePaths,
     *,
@@ -99,6 +141,7 @@ def run_sync(
     env_path: Path | None = None,
     transport: httpx.BaseTransport | None = None,
     on_adapter_done: Callable[[AdapterSyncResult], None] | None = None,
+    on_progress: Callable[[str], None] | None = None,
 ) -> SyncSummary:
     """Run enabled adapters and persist raw records into SQLite `raw_records`."""
     config = _load_workspace_config(paths.config_path)
@@ -126,6 +169,8 @@ def run_sync(
         env_values=env_values,
         transport=transport,
     )
+    # Guarantee Wave-1 PDR discovery runs before Wave-2 company ODA disclosures.
+    adapters.sort(key=lambda a: 1 if a.manifest.id == "tr_kap_oda" else 0)
     if not adapters:
         raise ConfigError(
             f"Etkinleştirilmiş ve hazır adaptör bulunamadı: {', '.join(selected_ids)}"
@@ -200,12 +245,21 @@ def run_sync(
             aid = adapter.manifest.id
             res = AdapterSyncResult(adapter_id=aid, status="ok")
             prev_state = state_repo.get_state(aid)
+            existing_ids = raw_repo.list_source_record_ids(aid)
+            targets = (
+                _collect_target_companies_from_raw(raw_repo, fund_code=resolved_fund)
+                if aid == "tr_kap_oda"
+                else None
+            )
             try:
                 for raw_record in adapter.fetch_raw(
                     since=resolved_since,
                     until=resolved_until,
                     fund_code=resolved_fund,
                     fetched_at=started_at,
+                    existing_ids=existing_ids,
+                    on_progress=on_progress,
+                    target_companies=targets,
                 ):
                     conn.execute("BEGIN IMMEDIATE;")
                     if raw_repo.upsert(raw_record):

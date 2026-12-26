@@ -117,18 +117,20 @@ class Entity(_FrozenModel):
         entity_type: EntityType,
         canonical_name: str,
         primary_code: str | None = None,
+        unique_key: str | None = None,
         country: str = "TR",
         created_from_raw_id: str | None = None,
         created_at: str | None = None,
     ) -> Entity:
         norm_name = normalize_name_tr(canonical_name)
-        key = primary_code.strip().upper() if primary_code else norm_name
+        clean_code = primary_code.strip().upper() if primary_code else None
+        key = unique_key.strip().upper() if unique_key else (clean_code or norm_name)
         return cls(
             id=deterministic_id("ent", entity_type, country.upper(), key),
             entity_type=entity_type,
             canonical_name=canonical_name.strip(),
             normalized_name=norm_name,
-            primary_code=primary_code.strip().upper() if primary_code else None,
+            primary_code=clean_code,
             country=country.upper(),
             created_from_raw_id=created_from_raw_id,
             created_at=created_at or utc_now_iso(),
@@ -159,7 +161,13 @@ class EntityAlias(_FrozenModel):
         created_at: str | None = None,
     ) -> EntityAlias:
         return cls(
-            id=deterministic_id("ali", source_entity_id, canonical_entity_id, match_method),
+            id=deterministic_id(
+                "ali",
+                source_entity_id,
+                canonical_entity_id,
+                match_method,
+                alias_text.strip().upper(),
+            ),
             source_entity_id=source_entity_id,
             canonical_entity_id=canonical_entity_id,
             alias_text=alias_text.strip(),

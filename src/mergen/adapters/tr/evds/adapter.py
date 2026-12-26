@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -70,8 +70,11 @@ class EvdsAdapter:
         until: date,
         fund_code: str | None = None,
         fetched_at: str | None = None,
+        existing_ids: set[str] | None = None,
+        on_progress: Callable[[str], None] | None = None,
+        target_companies: list[dict[str, str]] | None = None,
     ) -> Iterator[RawRecord]:
-        del fund_code  # Market index series are shared across funds.
+        del fund_code, existing_ids, on_progress, target_companies  # Shared index series.
         api_key = self._require_api_key()
         ts = fetched_at or utc_now_iso()
         start_str = since.strftime("%d-%m-%Y")

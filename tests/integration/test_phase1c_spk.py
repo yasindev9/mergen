@@ -158,8 +158,9 @@ def test_spk_sync_parse_idempotent_and_fts(
         adapter_ids=["tr_spk"],
         transport=transport,
     )
+    # Second sync skips already-stored bulletins without re-downloading PDFs.
     assert sync_2.results[0].inserted == 0
-    assert sync_2.results[0].duplicates == 2
+    assert sync_2.results[0].fetched == 0
 
     p1 = run_parse(paths, adapter_ids=["tr_spk"])
     assert p1.parsed == 2

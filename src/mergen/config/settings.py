@@ -19,7 +19,7 @@ default_since = "2026-06-01"
 log_level = "INFO"
 
 [adapters]
-enabled = ["tr_tefas", "tr_evds", "tr_spk", "tr_kap"]
+enabled = ["tr_tefas", "tr_evds", "tr_spk", "tr_kap", "tr_kap_oda"]
 
 [adapters.rate_limits]
 # Saniyede azami istek (sunuculara nazik erişim)
@@ -27,6 +27,7 @@ tr_tefas = 0.5
 tr_evds = 1.0
 tr_spk = 0.5
 tr_kap = 0.5
+tr_kap_oda = 0.5
 
 [analysis]
 # Faz 0 doğrulamasına göre TEFAS fiyat serisi BIST'e +1 iş günü gecikmeli yansır

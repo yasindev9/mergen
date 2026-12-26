@@ -123,6 +123,15 @@ class RawRecordRepository(_BaseRepository):
             ).fetchall()
         return [RawRecord(**dict(r)) for r in rows]
 
+    def list_source_record_ids(self, adapter_id: str) -> set[str]:
+        """Return existing source_record_id values for skip_existing fast sync."""
+        rows = self._exec(
+            "SELECT DISTINCT source_record_id FROM raw_records WHERE adapter_id = ?",
+            (adapter_id,),
+            context="raw_records.list_source_record_ids",
+        ).fetchall()
+        return {str(r["source_record_id"]) for r in rows}
+
     def mark_status(
         self,
         record_id: str,

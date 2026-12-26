@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from mergen.adapters.base import AdapterManifest, BaseAdapter
 from mergen.adapters.tr.evds.adapter import EvdsAdapter
 from mergen.adapters.tr.kap.adapter import KapPdrAdapter
+from mergen.adapters.tr.kap_oda.adapter import KapOdaAdapter
 from mergen.adapters.tr.spk.adapter import SpkAdapter
 from mergen.adapters.tr.tefas.adapter import TefasAdapter
 from mergen.domain.errors import ConfigError, ManifestError
@@ -47,6 +48,7 @@ def discover_builtin_manifests() -> dict[str, AdapterManifest]:
         EvdsAdapter.manifest_path(),
         SpkAdapter.manifest_path(),
         KapPdrAdapter.manifest_path(),
+        KapOdaAdapter.manifest_path(),
     )
     manifests: dict[str, AdapterManifest] = {}
     for path in paths:
@@ -95,5 +97,9 @@ def load_enabled_adapters(
         elif adapter_id == "tr_kap":
             adapters.append(
                 KapPdrAdapter(manifest, rate_limit_rps=rate_limit, transport=transport)
+            )
+        elif adapter_id == "tr_kap_oda":
+            adapters.append(
+                KapOdaAdapter(manifest, rate_limit_rps=rate_limit, transport=transport)
             )
     return adapters

@@ -162,7 +162,11 @@ def test_kap_pdr_sync_parse_and_snapshot_edge_closing(
         b"%PDF-NOV%%EOF": ("rapidocr", 2, _nov_rows()),
     }
 
-    monkeypatch.setattr(kap_mod, "extract_pdr_rows", lambda pdf_bytes: fake_docs[pdf_bytes])
+    monkeypatch.setattr(
+        kap_mod,
+        "extract_pdr_rows",
+        lambda pdf_bytes, **kwargs: fake_docs[pdf_bytes],
+    )
 
     list_payload = [
         {

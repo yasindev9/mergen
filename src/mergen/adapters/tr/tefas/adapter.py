@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -119,7 +119,11 @@ class TefasAdapter:
         until: date,
         fund_code: str | None = None,
         fetched_at: str | None = None,
+        existing_ids: set[str] | None = None,
+        on_progress: Callable[[str], None] | None = None,
+        target_companies: list[dict[str, str]] | None = None,
     ) -> Iterator[RawRecord]:
+        del existing_ids, on_progress, target_companies
         code = (fund_code or "RBH").strip().upper()
         ts = fetched_at or utc_now_iso()
         chunks = chunk_date_ranges(since, until, max_days=28)
