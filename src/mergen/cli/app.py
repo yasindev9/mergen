@@ -159,6 +159,29 @@ def sync_command(
         paths = resolve_workspace_path(workspace)
         parsed_since = parse_since_arg(since) if since else None
         parsed_until = date.fromisoformat(until) if until else None
+        console.print(f"[dim]Çalışma alanı: {escape(str(paths.root))}[/dim]")
+        console.print(
+            f"[cyan]Sync başlıyor[/cyan] · fon={fund or 'varsayılan (config.toml)'} · "
+            f"başlangıç={parsed_since.isoformat() if parsed_since else 'varsayılan'} · "
+            f"bitiş={parsed_until.isoformat() if parsed_until else date.today().isoformat()}"
+        )
+
+        def _on_adapter_done(res: object) -> None:
+            aid = getattr(res, "adapter_id", "")
+            status = getattr(res, "status", "")
+            if status == "ok":
+                console.print(
+                    f"  [green]{escape('[ok]')}[/green] {escape(str(aid))}: "
+                    f"çekilen={getattr(res, 'fetched', 0)}, "
+                    f"yeni={getattr(res, 'inserted', 0)}, "
+                    f"mükerrer={getattr(res, 'duplicates', 0)}"
+                )
+            elif status == "degraded":
+                err = f"{getattr(res, 'error_code', '')}: {getattr(res, 'error_message', '')}"
+                console.print(
+                    f"  [red]{escape('[degraded]')}[/red] {escape(str(aid))}: {escape(err)}"
+                )
+
         summary = run_sync(
             paths,
             since=parsed_since,
@@ -166,8 +189,15 @@ def sync_command(
             fund_code=fund,
             adapter_ids=adapter,
             dry_run=dry_run,
+            on_adapter_done=_on_adapter_done,
             on_progress=lambda msg: console.print(f"  [dim]{escape(msg)}[/dim]"),
         )
+    except KeyboardInterrupt as exc:
+        console.print(
+            "\n[yellow]İşlem kullanıcı tarafından durduruldu.[/yellow] "
+            "Şu ana kadar tamamlanan kayıtlar veritabanında korundu."
+        )
+        raise typer.Exit(code=130) from exc
     except (EngineError, ValueError) as exc:
         code = exc.code if isinstance(exc, EngineError) else "config_error"
         msg = exc.message if isinstance(exc, EngineError) else str(exc)

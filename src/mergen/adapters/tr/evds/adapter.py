@@ -74,7 +74,7 @@ class EvdsAdapter:
         on_progress: Callable[[str], None] | None = None,
         target_companies: list[dict[str, str]] | None = None,
     ) -> Iterator[RawRecord]:
-        del fund_code, existing_ids, on_progress, target_companies  # Shared index series.
+        del fund_code, existing_ids, target_companies  # Shared index series.
         api_key = self._require_api_key()
         ts = fetched_at or utc_now_iso()
         start_str = since.strftime("%d-%m-%Y")
@@ -86,7 +86,13 @@ class EvdsAdapter:
             secrets=(api_key,),
             transport=self._transport,
         ) as client:
-            for series_code, series_name, adjustment in self._series:
+            total_series = len(self._series)
+            for idx, (series_code, series_name, adjustment) in enumerate(self._series, start=1):
+                if on_progress:
+                    on_progress(
+                        f"[tr_evds] {idx}/{total_series} {series_code} "
+                        f"({since.isoformat()} → {until.isoformat()}) çekiliyor..."
+                    )
                 url = (
                     f"{BASE_URL}/series={series_code}"
                     f"&startDate={start_str}&endDate={end_str}&type=json"

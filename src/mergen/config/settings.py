@@ -115,6 +115,14 @@ def _os_default_data_dir() -> Path:
     return Path.home() / ".local" / "share" / "mergen"
 
 
+def _find_repo_root() -> Path | None:
+    """Detect editable repo checkout root regardless of current working directory."""
+    for candidate in (Path.cwd().resolve(), Path(__file__).resolve().parents[3]):
+        if (candidate / "pyproject.toml").exists() and (candidate / "src" / "mergen").exists():
+            return candidate
+    return None
+
+
 def resolve_workspace_path(explicit: Path | str | None = None) -> WorkspacePaths:
     """Resolve workspace path with precedence: CLI flag > env var > repo ./data > OS dir."""
     if explicit is not None:
@@ -125,16 +133,20 @@ def resolve_workspace_path(explicit: Path | str | None = None) -> WorkspacePaths
         return WorkspacePaths(root=Path(env_val).expanduser().resolve())
 
     # During local R&D inside the repo, keep workspace.db under <repo>/data (gitignored).
-    cwd = Path.cwd().resolve()
-    if (cwd / "pyproject.toml").exists() and (cwd / "src" / "mergen").exists():
-        return WorkspacePaths(root=cwd / "data")
+    repo_root = _find_repo_root()
+    if repo_root is not None:
+        return WorkspacePaths(root=repo_root / "data")
 
     return WorkspacePaths(root=_os_default_data_dir())
 
 
 def load_env_file(env_path: Path | None = None) -> dict[str, str]:
     """Read key=value pairs from a local .env file without mutating os.environ."""
-    path = env_path if env_path is not None else Path.cwd() / ".env"
+    if env_path is not None:
+        path = env_path
+    else:
+        repo_root = _find_repo_root()
+        path = (repo_root / ".env") if repo_root is not None else (Path.cwd() / ".env")
     if not path.exists():
         return {}
 

@@ -123,13 +123,15 @@ class TefasAdapter:
         on_progress: Callable[[str], None] | None = None,
         target_companies: list[dict[str, str]] | None = None,
     ) -> Iterator[RawRecord]:
-        del existing_ids, on_progress, target_companies
+        del existing_ids, target_companies
         code = (fund_code or "RBH").strip().upper()
         ts = fetched_at or utc_now_iso()
         chunks = chunk_date_ranges(since, until, max_days=28)
 
         with self._build_client() as client:
             # 1) Profile SSR page for ISIN, valor, risk level, and KAP link
+            if on_progress:
+                on_progress(f"[tr_tefas] {code} profil ve ISIN bilgisi çekiliyor...")
             detail_url = DETAIL_URL_TEMPLATE.format(fund_code=code)
             ssr_resp = client.get(detail_url)
             profile = _extract_json_object(ssr_resp.text, "profilData")
@@ -151,7 +153,14 @@ class TefasAdapter:
                 )
 
             # 2) Chunked daily general info + asset class allocation
-            for chunk_start, chunk_end in chunks:
+            total_chunks = len(chunks)
+            for idx, (chunk_start, chunk_end) in enumerate(chunks, start=1):
+                if on_progress:
+                    on_progress(
+                        f"[tr_tefas] {idx}/{total_chunks} "
+                        f"({chunk_start.isoformat()} → {chunk_end.isoformat()}) "
+                        "genel bilgi + varlık dağılımı çekiliyor..."
+                    )
                 base_payload = _base_list_payload(chunk_start, chunk_end, page_size=100)
 
                 # NOTE: fonGnlBlgSiraliGetir expects `fonKodu`
