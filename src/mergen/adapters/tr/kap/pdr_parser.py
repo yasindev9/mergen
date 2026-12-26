@@ -39,6 +39,39 @@ class PdrHolding:
     raw_line: str
 
 
+def _is_valid_isin(isin: str) -> bool:
+    """Validate an ISIN using the ISO 6166 Luhn mod-10 check digit."""
+    if len(isin) != 12 or not isin.isalnum():
+        return False
+    digits = "".join(str(ord(ch) - 55) if ch.isalpha() else ch for ch in isin)
+    total = 0
+    for i, ch in enumerate(reversed(digits)):
+        num = int(ch)
+        if i % 2 == 1:
+            num *= 2
+            if num > 9:
+                num -= 9
+        total += num
+    return total % 10 == 0
+
+
+def _repair_isin_ocr(isin: str) -> str:
+    """Repair a single `0<->O` / `1<->I` OCR typo in the issuer prefix via ISO 6166."""
+    if len(isin) != 12 or _is_valid_isin(isin):
+        return isin
+    swaps = {"0": "O", "O": "0", "1": "I", "I": "1"}
+    matches: set[str] = set()
+    # Restrict `0<->O` / `1<->I` swaps to issuer prefix positions 2..6 (positions 7..11 are serial).
+    for pos in range(2, 7):
+        alt = swaps.get(isin[pos])
+        if alt is None:
+            continue
+        candidate = isin[:pos] + alt + isin[pos + 1 :]
+        if _is_valid_isin(candidate):
+            matches.add(candidate)
+    return next(iter(matches)) if len(matches) == 1 else isin
+
+
 def _parse_number(text: str) -> float | None:
     """Parse OCR number tokens formatted as `54,490,989.32` or `9.05`."""
     cleaned = text.strip().replace(" ", "")
@@ -171,7 +204,7 @@ def parse_pdr_rows(rows: list[OcrRow]) -> tuple[list[PdrHolding], dict[str, floa
             m = _ISIN_RE.search(cell.text.upper().replace(" ", ""))
             if m:
                 isin_cell_idx = c_idx
-                isin_code = m.group("isin")
+                isin_code = _repair_isin_ocr(m.group("isin"))
                 break
         if isin_code is None or isin_cell_idx is None:
             continue

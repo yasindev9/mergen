@@ -153,7 +153,7 @@ def _months_between(start_iso: str, end_iso: str) -> float:
     return max(days / 30.4375, 1.0 / 30.4375)
 
 
-def _downsample(values: list[float], max_points: int = 24) -> tuple[float, ...]:
+def _downsample(values: list[float], max_points: int = 14) -> tuple[float, ...]:
     if len(values) <= max_points:
         return tuple(values)
     indices = np.linspace(0, len(values) - 1, num=max_points)

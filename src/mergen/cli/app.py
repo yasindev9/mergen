@@ -13,6 +13,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 from mergen import __version__
+from mergen.cli.render_analyze import render_json, render_markdown, render_rich
 from mergen.config import WorkspacePaths, resolve_workspace_path
 from mergen.domain.errors import EngineError
 from mergen.i18n import (
@@ -22,7 +23,14 @@ from mergen.i18n import (
     set_language,
     t,
 )
-from mergen.pipeline import clear_workspace, list_funds, parse_since_arg, run_parse, run_sync
+from mergen.pipeline import (
+    clear_workspace,
+    list_funds,
+    parse_since_arg,
+    run_analyze,
+    run_parse,
+    run_sync,
+)
 from mergen.storage import init_database
 
 app = typer.Typer(
@@ -60,11 +68,7 @@ def _render_help() -> None:
         ("mergen funds", ready, t("help.desc_funds")),
         ("mergen clear [--parse] [--yes]", ready, t("help.desc_clear")),
         ("mergen language [--list] [--set tr|en]", ready, t("help.desc_language")),
-        (
-            "mergen analyze RBH [6m]",
-            f"[dim]{t('common.status_phase', phase=2)}[/dim]",
-            t("help.desc_analyze"),
-        ),
+        ("mergen analyze RBH [6m]", ready, t("help.desc_analyze")),
         (
             "mergen review list|approve|unmerge",
             f"[dim]{t('common.status_phase', phase=4)}[/dim]",
@@ -486,3 +490,98 @@ def language_command(
 
     console.print(t("lang.current", code=current, name=SUPPORTED_LANGUAGES[current]))
     console.print(f"[dim]{t('lang.note')}[/dim]")
+
+
+@app.command("analyze")
+def analyze_command(
+    query: Annotated[
+        str,
+        typer.Argument(help="Fon kodu veya adı (ör. RBH)."),
+    ],
+    window: Annotated[
+        str | None,
+        typer.Argument(help="Dönem kısayolu: 1m, 3m, 6m, 1y, ytd (boşsa tüm aralık)."),
+    ] = None,
+    date_from: Annotated[
+        str | None,
+        typer.Option("--from", help="Kesin başlangıç tarihi (YYYY-MM-DD)."),
+    ] = None,
+    date_to: Annotated[
+        str | None,
+        typer.Option("--to", help="Kesin bitiş tarihi (YYYY-MM-DD)."),
+    ] = None,
+    as_of: Annotated[
+        str | None,
+        typer.Option("--as-of", help="O tarihte kamuya açık kayıtlarla bakış (YYYY-MM-DD)."),
+    ] = None,
+    fmt: Annotated[
+        str,
+        typer.Option("--format", help="Çıktı biçimi: rich, markdown veya json."),
+    ] = "rich",
+    out: Annotated[
+        Path | None,
+        typer.Option("--out", help="Çıktıyı belirtilen dosyaya kaydeder."),
+    ] = None,
+    no_save: Annotated[
+        bool,
+        typer.Option("--no-save", help="`derived_metrics` tablosuna yazmadan salt okunur çalışır."),
+    ] = False,
+    max_chains: Annotated[
+        int,
+        typer.Option("--max-chains", help="Gösterilecek azami olay zinciri sayısı."),
+    ] = 8,
+    workspace: Annotated[
+        Path | None,
+        typer.Option("--workspace", help="Özel çalışma alanı klasörü yolu."),
+    ] = None,
+) -> None:
+    """İşlenmiş verileri birleştirerek okunabilir konsol, Markdown veya JSON raporu üretir."""
+    chosen_fmt = fmt.strip().lower()
+    paths = _activate_workspace_language(workspace)
+    if chosen_fmt not in ("rich", "markdown", "json"):
+        err_prefix = t("common.error_prefix", code="config_error")
+        console.print(f"[red]{err_prefix}[/red] {t('analyze.bad_format', fmt=fmt)}")
+        raise typer.Exit(code=1)
+
+    try:
+        report = run_analyze(
+            paths,
+            query,
+            window=window,
+            date_from=date_from,
+            date_to=date_to,
+            as_of=as_of,
+            save_metrics=not no_save,
+        )
+    except (EngineError, ValueError) as exc:
+        code = exc.code if isinstance(exc, EngineError) else "config_error"
+        msg = exc.message if isinstance(exc, EngineError) else str(exc)
+        err_prefix = t("common.error_prefix", code=code)
+        console.print(f"[red]{err_prefix}[/red] {msg}")
+        raise typer.Exit(code=1) from exc
+
+    if chosen_fmt == "json":
+        rendered = render_json(report)
+        if out is not None:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(rendered, encoding="utf-8")
+            console.print(f"[green]{escape(t('analyze.saved_file', path=out))}[/green]")
+        else:
+            typer.echo(rendered)
+        return
+
+    if chosen_fmt == "markdown":
+        rendered = render_markdown(report, max_chains=max_chains)
+        if out is not None:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(rendered, encoding="utf-8")
+            console.print(f"[green]{escape(t('analyze.saved_file', path=out))}[/green]")
+        else:
+            typer.echo(rendered)
+        return
+
+    render_rich(console, report, max_chains=max_chains)
+    if out is not None:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(render_markdown(report, max_chains=max_chains), encoding="utf-8")
+        console.print(f"[green]{escape(t('analyze.saved_file', path=out))}[/green]")
