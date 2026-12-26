@@ -290,12 +290,17 @@ def _core_tokens(name: str) -> list[str]:
     return core or tokens
 
 
-def _contains_token_seq(haystack_tokens: list[str], needle_tokens: list[str]) -> bool:
+def _contains_token_seq(
+    haystack_tokens: list[str] | tuple[str, ...],
+    needle_tokens: list[str] | tuple[str, ...],
+) -> bool:
     n = len(needle_tokens)
     if n == 0 or n > len(haystack_tokens):
         return False
-    for i in range(len(haystack_tokens) - n + 1):
-        if haystack_tokens[i : i + n] == needle_tokens:
+    first = needle_tokens[0]
+    limit = len(haystack_tokens) - n + 1
+    for i in range(limit):
+        if haystack_tokens[i] == first and haystack_tokens[i : i + n] == needle_tokens:
             return True
     return False
 
@@ -442,6 +447,125 @@ def extract_context_snippet(
     return f"{prefix}{snippet}{suffix}"
 
 
+@dataclass(frozen=True)
+class _PreparedTarget:
+    target: ChainTarget
+    core: tuple[str, ...]
+    ticker_re: re.Pattern[str] | None
+    first_two: tuple[str, ...]
+    first_two_usable: bool
+    brand: str | None
+    anchor_len: int
+    anchor_phrase: str
+    anchor_usable: bool
+
+
+@dataclass(frozen=True)
+class _PreparedEventText:
+    raw_upper: str
+    hay_tokens: tuple[str, ...]
+    hay_set: frozenset[str]
+
+
+def _prepare_target(target: ChainTarget) -> _PreparedTarget:
+    ticker = normalize_tr_text(target.ticker).replace(" ", "")
+    ticker_re = (
+        re.compile(rf"\(\s*{re.escape(ticker)}\s*\)") if len(ticker) >= 3 else None
+    )
+    core = tuple(_core_tokens(target.name))
+    first_two = core[:2] if len(core) >= 2 else ()
+    first_two_usable = bool(first_two) and any(
+        tok not in _GENERIC_SINGLE_TOKENS for tok in first_two
+    )
+    brand: str | None = None
+    if not target.is_fund:
+        distinctive = [
+            tok for tok in core if tok not in _GENERIC_SINGLE_TOKENS and len(tok) >= 6
+        ]
+        if distinctive:
+            brand = distinctive[0]
+    anchor_len = min(len(core), 3)
+    anchor_slice = core[:anchor_len]
+    anchor_usable = anchor_len >= 2 and any(
+        tok not in _GENERIC_SINGLE_TOKENS for tok in anchor_slice
+    )
+    return _PreparedTarget(
+        target=target,
+        core=core,
+        ticker_re=ticker_re,
+        first_two=first_two,
+        first_two_usable=first_two_usable,
+        brand=brand,
+        anchor_len=anchor_len,
+        anchor_phrase=" ".join(anchor_slice),
+        anchor_usable=anchor_usable,
+    )
+
+
+def _prepare_event_text(event_text: str) -> _PreparedEventText:
+    raw_upper = event_text.translate(_TR_TRANS).upper()
+    norm_text = " ".join(_NON_ALNUM_RE.sub(" ", raw_upper).split())
+    hay_tokens = tuple(norm_text.split())
+    return _PreparedEventText(
+        raw_upper=raw_upper,
+        hay_tokens=hay_tokens,
+        hay_set=frozenset(hay_tokens),
+    )
+
+
+def _match_prepared(
+    ev_prep: _PreparedEventText,
+    pt: _PreparedTarget,
+    *,
+    auto_threshold: float = 88.0,
+    review_threshold: float = 78.0,
+) -> SpkMatch | None:
+    # 1) Explicit ticker inside parentheses — e.g. `(ENJSA)`, `(KRGYO)`, `(RBH)`.
+    if pt.ticker_re is not None and pt.ticker_re.search(ev_prep.raw_upper):
+        return SpkMatch(status="matched", method="exact_ticker", score=100.0)
+
+    if not pt.core:
+        return None
+
+    hay_tokens = ev_prep.hay_tokens
+    # 2) Exact full legal core sequence (require >= 2 tokens to avoid clipped 1-word names).
+    if len(pt.core) >= 2 and _contains_token_seq(hay_tokens, pt.core):
+        return SpkMatch(status="matched", method="exact_title", score=100.0)
+
+    # First two tokens consecutive (e.g. `ALBARAKA PORTFOY`, `ENERJISA ENERJI`, `KARDEMIR KARABUK`)
+    if pt.first_two_usable and _contains_token_seq(hay_tokens, pt.first_two):
+        return SpkMatch(status="matched", method="exact_title", score=98.0)
+
+    # 3) Exact standalone distinctive brand token kept strictly as `review_candidate`.
+    if pt.brand is not None and pt.brand in ev_prep.hay_set:
+        return SpkMatch(status="review_candidate", method="brand_token", score=82.0)
+
+    # 4) Sliding-window rapidfuzz check against the 2-3 token leading phrase (handles typos).
+    anchor_len = pt.anchor_len
+    if pt.anchor_usable and len(hay_tokens) >= anchor_len:
+        first_char = pt.core[0][0]
+        anchor_phrase = pt.anchor_phrase
+        best_score = 0.0
+        for i in range(len(hay_tokens) - anchor_len + 1):
+            window_tokens = hay_tokens[i : i + anchor_len]
+            if window_tokens[0][0] != first_char:
+                continue
+            candidate = " ".join(window_tokens)
+            score = float(fuzz.ratio(anchor_phrase, candidate))
+            if score > best_score:
+                best_score = score
+        if best_score >= auto_threshold:
+            return SpkMatch(status="matched", method="fuzzy_title", score=round(best_score, 1))
+        if best_score >= review_threshold:
+            return SpkMatch(
+                status="review_candidate",
+                method="fuzzy_title",
+                score=round(best_score, 1),
+            )
+
+    return None
+
+
 def match_spk_event_to_target(
     *,
     event_text: str,
@@ -450,65 +574,12 @@ def match_spk_event_to_target(
     review_threshold: float = 78.0,
 ) -> SpkMatch | None:
     """Match an SPK bulletin item against a fund/company without single-word false positives."""
-    ticker = normalize_tr_text(target.ticker).replace(" ", "")
-    raw_upper = event_text.translate(_TR_TRANS).upper()
-    norm_text = normalize_tr_text(event_text)
-    hay_tokens = norm_text.split()
-    hay_set = set(hay_tokens)
-
-    # 1) Explicit ticker inside parentheses — e.g. `(ENJSA)`, `(KRGYO)`, `(RBH)`.
-    if len(ticker) >= 3 and re.search(rf"\(\s*{re.escape(ticker)}\s*\)", raw_upper):
-        return SpkMatch(status="matched", method="exact_ticker", score=100.0)
-
-    core = _core_tokens(target.name)
-    if not core:
-        return None
-
-    # 2) Exact full legal core sequence (require >= 2 tokens to avoid clipped 1-word names).
-    if len(core) >= 2 and _contains_token_seq(hay_tokens, core):
-        return SpkMatch(status="matched", method="exact_title", score=100.0)
-
-    # First two tokens consecutive (e.g. `ALBARAKA PORTFOY`, `ENERJISA ENERJI`, `KARDEMIR KARABUK`)
-    if len(core) >= 2:
-        first_two = core[:2]
-        if any(tok not in _GENERIC_SINGLE_TOKENS for tok in first_two):
-            if _contains_token_seq(hay_tokens, first_two):
-                return SpkMatch(status="matched", method="exact_title", score=98.0)
-
-    # 3) Exact standalone distinctive brand token kept strictly as `review_candidate`.
-    if not target.is_fund:
-        distinctive = [
-            tok for tok in core if tok not in _GENERIC_SINGLE_TOKENS and len(tok) >= 6
-        ]
-        if distinctive:
-            brand = distinctive[0]
-            if brand in hay_set:
-                return SpkMatch(status="review_candidate", method="brand_token", score=82.0)
-
-    # 4) Sliding-window rapidfuzz check against the 2-3 token leading phrase (handles typos).
-    anchor_len = min(len(core), 3)
-    if anchor_len >= 2 and len(hay_tokens) >= anchor_len:
-        anchor_phrase = " ".join(core[:anchor_len])
-        if any(tok not in _GENERIC_SINGLE_TOKENS for tok in core[:anchor_len]):
-            best_score = 0.0
-            for i in range(len(hay_tokens) - anchor_len + 1):
-                window_tokens = hay_tokens[i : i + anchor_len]
-                if window_tokens[0][0] != core[0][0]:
-                    continue
-                candidate = " ".join(window_tokens)
-                score = float(fuzz.ratio(anchor_phrase, candidate))
-                if score > best_score:
-                    best_score = score
-            if best_score >= auto_threshold:
-                return SpkMatch(status="matched", method="fuzzy_title", score=round(best_score, 1))
-            if best_score >= review_threshold:
-                return SpkMatch(
-                    status="review_candidate",
-                    method="fuzzy_title",
-                    score=round(best_score, 1),
-                )
-
-    return None
+    return _match_prepared(
+        _prepare_event_text(event_text),
+        _prepare_target(target),
+        auto_threshold=auto_threshold,
+        review_threshold=review_threshold,
+    )
 
 
 def _days_between(earlier_iso: str, later_iso: str) -> int:
@@ -877,6 +948,7 @@ def build_event_chains(
     # 3) Smart-matched SPK bulletin / regulatory items.
     # Prefer structured per-row `[TABLO]` events over flattened-text copies from the same bulletin.
     all_targets = [fund_target, *companies]
+    prepared_targets = [_prepare_target(t) for t in all_targets]
     filtered_spk = [
         ev
         for ev in spk_events
@@ -896,18 +968,20 @@ def build_event_chains(
         clean_title = _strip_table_marker(ev.title) if is_table_ev else ev.title
         bulletin_no = _extract_bulletin_no(clean_title)
         blob = f"{clean_title}\n{ev.summary}\n{ev.raw_excerpt}"
+        ev_prep = _prepare_event_text(blob)
         raw_norm = normalize_tr_text(ev.raw_excerpt) if not is_table_ev else ""
         is_flat_copy = (not is_table_ev) and _is_flattened_table(raw_norm)
-        for target in all_targets:
+        for pt in prepared_targets:
+            target = pt.target
             if (
                 is_flat_copy
                 and bulletin_no is not None
                 and (target.entity_id, bulletin_no) in matched_table_bulletins
             ):
                 continue
-            match = match_spk_event_to_target(
-                event_text=blob,
-                target=target,
+            match = _match_prepared(
+                ev_prep,
+                pt,
                 auto_threshold=auto_threshold,
                 review_threshold=review_threshold,
             )

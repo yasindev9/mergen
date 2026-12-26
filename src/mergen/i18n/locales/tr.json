@@ -123,5 +123,6 @@
   "analyze.saved_note": "{count} özet gösterge güncellendi",
   "analyze.neutral_disclaimer": "Not: Çıktılar yalnızca doğrulanabilir kamusal kayıtlar ve sayısal özetlerdir; yatırım tavsiyesi değildir.",
   "analyze.bad_format": "Geçersiz çıktı biçimi: {fmt} (desteklenen: rich, markdown, json)",
-  "analyze.saved_file": "Rapor dosyaya kaydedildi: {path}"
+  "analyze.saved_file": "Rapor dosyaya kaydedildi: {path}",
+  "analyze.spinner": "Analiz ve olay zincirleri hazırlanıyor..."
 }

@@ -123,5 +123,6 @@
   "analyze.saved_note": "{count} summary metrics updated",
   "analyze.neutral_disclaimer": "Note: Output reflects verifiable public records and numeric summaries only; not investment advice.",
   "analyze.bad_format": "Invalid output format: {fmt} (supported: rich, markdown, json)",
-  "analyze.saved_file": "Report written to: {path}"
+  "analyze.saved_file": "Report written to: {path}",
+  "analyze.spinner": "Building analysis and event chains..."
 }

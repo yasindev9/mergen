@@ -548,15 +548,27 @@ def analyze_command(
         raise typer.Exit(code=1)
 
     try:
-        report = run_analyze(
-            paths,
-            query,
-            window=window,
-            date_from=date_from,
-            date_to=date_to,
-            as_of=as_of,
-            save_metrics=not no_save,
-        )
+        if chosen_fmt == "rich":
+            with console.status(f"[cyan]{t('analyze.spinner')}[/cyan]"):
+                report = run_analyze(
+                    paths,
+                    query,
+                    window=window,
+                    date_from=date_from,
+                    date_to=date_to,
+                    as_of=as_of,
+                    save_metrics=not no_save,
+                )
+        else:
+            report = run_analyze(
+                paths,
+                query,
+                window=window,
+                date_from=date_from,
+                date_to=date_to,
+                as_of=as_of,
+                save_metrics=not no_save,
+            )
     except (EngineError, ValueError) as exc:
         code = exc.code if isinstance(exc, EngineError) else "config_error"
         msg = exc.message if isinstance(exc, EngineError) else str(exc)
