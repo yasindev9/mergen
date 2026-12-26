@@ -18,6 +18,9 @@ default_fund = "RBH"
 default_since = "2026-06-01"
 log_level = "INFO"
 
+[ui]
+language = "tr"
+
 [adapters]
 enabled = ["tr_tefas", "tr_evds", "tr_spk", "tr_kap", "tr_kap_oda"]
 

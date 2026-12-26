@@ -13,78 +13,67 @@ from rich.panel import Panel
 from rich.table import Table
 
 from mergen import __version__
-from mergen.config import resolve_workspace_path
+from mergen.config import WorkspacePaths, resolve_workspace_path
 from mergen.domain.errors import EngineError
+from mergen.i18n import (
+    SUPPORTED_LANGUAGES,
+    get_language,
+    set_active_language,
+    set_language,
+    t,
+)
 from mergen.pipeline import clear_workspace, list_funds, parse_since_arg, run_parse, run_sync
 from mergen.storage import init_database
 
-_APP_TAGLINE = "Yatırım fonları ve şirket bildirimleri için yerel veri ve analiz aracı"
-
 app = typer.Typer(
     name="mergen",
-    help=_APP_TAGLINE,
+    help=t("app.tagline", lang="tr"),
     no_args_is_help=False,
     add_completion=False,
 )
 console = Console()
 
 
+def _activate_workspace_language(workspace: Path | None = None) -> WorkspacePaths:
+    paths = resolve_workspace_path(workspace)
+    set_active_language(get_language(paths.config_path))
+    return paths
+
+
 def _render_help() -> None:
     console.print(
         Panel.fit(
-            f"[bold cyan]mergen[/bold cyan] v{__version__}\n{_APP_TAGLINE}",
+            f"[bold cyan]mergen[/bold cyan] v{__version__}\n{t('app.tagline')}",
             border_style="cyan",
         )
     )
-    table = Table(title="Komut Akışı", show_header=True, header_style="bold")
-    table.add_column("Komut", style="green")
-    table.add_column("Durum")
-    table.add_column("Açıklama")
+    table = Table(title=t("help.title"), show_header=True, header_style="bold")
+    table.add_column(t("help.col_cmd"), style="green")
+    table.add_column(t("help.col_status"))
+    table.add_column(t("help.col_desc"))
+    ready = f"[green]{t('common.status_ready')}[/green]"
     rows = (
-        (
-            "mergen init [--workspace PATH]",
-            "[green]Hazır[/green]",
-            "Çalışma alanı, config.toml ve workspace.db kurar",
-        ),
-        (
-            "mergen help",
-            "[green]Hazır[/green]",
-            "Bu özet ve komut rehberini gösterir",
-        ),
-        (
-            "mergen sync [2026/06] [--fund RBH]",
-            "[green]Hazır[/green]",
-            "Ham veriyi indirir (TEFAS + EVDS3 + SPK + KAP PDR/ÖDA)",
-        ),
-        (
-            "mergen parse [--reparse]",
-            "[green]Hazır[/green]",
-            "İnternetsiz olarak ham veriyi düğüm, bağ, olay ve ölçümlere işler",
-        ),
-        (
-            "mergen funds",
-            "[green]Hazır[/green]",
-            "Veritabanında hazır bulunan fonları ve tarih aralıklarını listeler",
-        ),
-        (
-            "mergen clear [--parse] [--yes]",
-            "[green]Hazır[/green]",
-            "Tüm veriyi veya yalnızca işlenmiş katmanı (--parse) sıfırlar",
-        ),
+        ("mergen init [--workspace PATH]", ready, t("help.desc_init")),
+        ("mergen help", ready, t("help.desc_help")),
+        ("mergen sync [2026/06] [--fund RBH]", ready, t("help.desc_sync")),
+        ("mergen parse [--reparse]", ready, t("help.desc_parse")),
+        ("mergen funds", ready, t("help.desc_funds")),
+        ("mergen clear [--parse] [--yes]", ready, t("help.desc_clear")),
+        ("mergen language [--list] [--set tr|en]", ready, t("help.desc_language")),
         (
             "mergen analyze RBH [6m]",
-            "[dim]Faz 2[/dim]",
-            "Okunabilir konsol analizi ve metrik özetini üretir",
+            f"[dim]{t('common.status_phase', phase=2)}[/dim]",
+            t("help.desc_analyze"),
         ),
         (
             "mergen review list|approve|unmerge",
-            "[dim]Faz 4[/dim]",
-            "Belirsiz varlık eşleşmelerini yönetir",
+            f"[dim]{t('common.status_phase', phase=4)}[/dim]",
+            t("help.desc_review"),
         ),
         (
             "mergen mcp",
-            "[dim]Faz 5[/dim]",
-            "Salt okunur yerel stdio MCP sunucusunu başlatır",
+            f"[dim]{t('common.status_phase', phase=5)}[/dim]",
+            t("help.desc_mcp"),
         ),
     )
     for cmd, status, desc in rows:
@@ -95,13 +84,20 @@ def _render_help() -> None:
 @app.callback(invoke_without_command=True)
 def main_callback(ctx: typer.Context) -> None:
     """Display friendly overview when invoked with no subcommand."""
+    _activate_workspace_language()
     if ctx.invoked_subcommand is None:
         _render_help()
 
 
 @app.command("help")
-def help_command() -> None:
+def help_command(
+    workspace: Annotated[
+        Path | None,
+        typer.Option("--workspace", help="Özel çalışma alanı klasörü yolu."),
+    ] = None,
+) -> None:
     """Komut rehberini ve proje akışını gösterir."""
+    _activate_workspace_language(workspace)
     _render_help()
 
 
@@ -114,24 +110,25 @@ def init_command(
 ) -> None:
     """Boş workspace.db, config.toml ve klasör yapısını idempotent olarak kurar."""
     try:
-        paths = resolve_workspace_path(workspace)
+        paths = _activate_workspace_language(workspace)
         created_config = paths.ensure_layout(write_default_config=True)
         created_db, applied = init_database(paths.db_path)
     except EngineError as exc:
-        console.print(f"[red]Hata ({exc.code}):[/red] {exc.message}")
+        err_prefix = t("common.error_prefix", code=exc.code)
+        console.print(f"[red]{err_prefix}[/red] {exc.message}")
         raise typer.Exit(code=1) from exc
 
-    status_label = "Yeni kurulum tamamlandı" if created_db else "Çalışma alanı zaten kurulu"
-    applied_label = ", ".join(applied) if applied else "yok (şema güncel)"
-    config_label = "yeni oluşturuldu" if created_config else "mevcut korundu"
+    status_label = t("init.new_done") if created_db else t("init.already_done")
+    applied_label = ", ".join(applied) if applied else t("init.no_migrations")
+    config_label = t("init.config_new") if created_config else t("init.config_kept")
 
     console.print(
         Panel.fit(
             f"[bold green]{status_label}[/bold green]\n\n"
-            f"Çalışma alanı : {paths.root}\n"
-            f"Veritabanı    : {paths.db_path}\n"
-            f"Yapılandırma  : {paths.config_path} ({config_label})\n"
-            f"Migrasyonlar  : {applied_label}",
+            f"{t('init.label_workspace'):14s}: {paths.root}\n"
+            f"{t('init.label_db'):14s}: {paths.db_path}\n"
+            f"{t('init.label_config'):14s}: {paths.config_path} ({config_label})\n"
+            f"{t('init.label_migrations'):14s}: {applied_label}",
             title="mergen init",
             border_style="green",
         )
@@ -167,15 +164,17 @@ def sync_command(
 ) -> None:
     """Etkin adaptörlerden ham veriyi `raw_records` katmanına indirir."""
     try:
-        paths = resolve_workspace_path(workspace)
+        paths = _activate_workspace_language(workspace)
         parsed_since = parse_since_arg(since) if since else None
         parsed_until = date.fromisoformat(until) if until else None
-        console.print(f"[dim]Çalışma alanı: {escape(str(paths.root))}[/dim]")
-        console.print(
-            f"[cyan]Sync başlıyor[/cyan] · fon={fund or 'varsayılan (config.toml)'} · "
-            f"başlangıç={parsed_since.isoformat() if parsed_since else 'varsayılan'} · "
-            f"bitiş={parsed_until.isoformat() if parsed_until else date.today().isoformat()}"
+        console.print(f"[dim]{escape(t('sync.workspace', path=paths.root))}[/dim]")
+        start_msg = t(
+            "sync.starting",
+            fund=fund or t("sync.default_config"),
+            since=parsed_since.isoformat() if parsed_since else t("sync.default_val"),
+            until=parsed_until.isoformat() if parsed_until else date.today().isoformat(),
         )
+        console.print(f"[cyan]{escape(start_msg)}[/cyan]")
 
         def _on_adapter_done(res: object) -> None:
             aid = getattr(res, "adapter_id", "")
@@ -186,16 +185,23 @@ def sync_command(
                 if missing:
                     rc = getattr(res, "resolved_count", 0)
                     tc = getattr(res, "target_count", 0)
-                    warn_suffix = (
-                        f" [yellow]· UYARI: {rc}/{tc} eşleşti "
-                        f"(eksik: {escape(', '.join(missing))})[/yellow]"
+                    warn_text = t(
+                        "sync.warn_suffix",
+                        resolved=rc,
+                        target=tc,
+                        missing=", ".join(missing),
                     )
-                console.print(
-                    f"  [green]{escape('[ok]')}[/green] {escape(str(aid))}: "
-                    f"çekilen={getattr(res, 'fetched', 0)}, "
-                    f"yeni={getattr(res, 'inserted', 0)}, "
-                    f"mükerrer={getattr(res, 'duplicates', 0)}{warn_suffix}"
+                    warn_suffix = f" [yellow]{escape(warn_text)}[/yellow]"
+                line = t(
+                    "sync.line_ok",
+                    tag=f"[green]{escape('[ok]')}[/green]",
+                    adapter=escape(str(aid)),
+                    fetched=getattr(res, "fetched", 0),
+                    inserted=getattr(res, "inserted", 0),
+                    duplicates=getattr(res, "duplicates", 0),
+                    warn=warn_suffix,
                 )
+                console.print(f"  {line}")
             elif status == "degraded":
                 err = f"{getattr(res, 'error_code', '')}: {getattr(res, 'error_message', '')}"
                 console.print(
@@ -213,51 +219,56 @@ def sync_command(
             on_progress=lambda msg: console.print(f"  [dim]{escape(msg)}[/dim]"),
         )
     except KeyboardInterrupt as exc:
-        console.print(
-            "\n[yellow]İşlem kullanıcı tarafından durduruldu.[/yellow] "
-            "Şu ana kadar tamamlanan kayıtlar veritabanında korundu."
-        )
+        console.print(f"\n[yellow]{t('common.cancelled')}[/yellow] {t('common.cancelled_safe')}")
         raise typer.Exit(code=130) from exc
     except (EngineError, ValueError) as exc:
         code = exc.code if isinstance(exc, EngineError) else "config_error"
         msg = exc.message if isinstance(exc, EngineError) else str(exc)
-        console.print(f"[red]Hata ({code}):[/red] {msg}")
+        err_prefix = t("common.error_prefix", code=code)
+        console.print(f"[red]{err_prefix}[/red] {msg}")
         raise typer.Exit(code=1) from exc
 
-    mode_label = " (dry-run — yazma yapılmadı)" if summary.dry_run else ""
+    mode_label = t("sync.dry_run_suffix") if summary.dry_run else ""
     table = Table(
         title=(
             f"mergen sync · {summary.fund_code} · "
             f"{summary.since.isoformat()} → {summary.until.isoformat()}{mode_label}"
         )
     )
-    table.add_column("Adaptör", style="cyan")
-    table.add_column("Durum")
-    table.add_column("Çekilen", justify="right")
-    table.add_column("Yeni", justify="right")
-    table.add_column("Mükerrer", justify="right")
-    table.add_column("DB Toplam", justify="right")
-    table.add_column("Son Tarih / Not")
+    table.add_column(t("sync.col_adapter"), style="cyan")
+    table.add_column(t("sync.col_status"))
+    table.add_column(t("sync.col_fetched"), justify="right")
+    table.add_column(t("sync.col_inserted"), justify="right")
+    table.add_column(t("sync.col_duplicates"), justify="right")
+    table.add_column(t("sync.col_db_total"), justify="right")
+    table.add_column(t("sync.col_note"))
 
     warnings: list[str] = []
     for res in summary.results:
         if res.status == "ok":
             if res.unresolved_isins:
-                status_cell = "[yellow]ok (eksik var)[/yellow]"
-                note = (
-                    f"{res.last_record_date or '-'} · "
-                    f"[yellow]{res.resolved_count}/{res.target_count} eşleşti[/yellow]"
+                status_cell = f"[yellow]{t('sync.status_ok_missing')}[/yellow]"
+                matched_note = t(
+                    "sync.note_matched",
+                    resolved=res.resolved_count,
+                    target=res.target_count,
                 )
+                note = f"{res.last_record_date or '-'} · [yellow]{matched_note}[/yellow]"
                 warnings.append(
-                    f"{res.adapter_id}: {res.resolved_count}/{res.target_count} şirket eşleşti "
-                    f"— eksik ISIN: {', '.join(res.unresolved_isins)}"
+                    t(
+                        "sync.warning_line",
+                        adapter=res.adapter_id,
+                        resolved=res.resolved_count,
+                        target=res.target_count,
+                        missing=", ".join(res.unresolved_isins),
+                    )
                 )
             else:
                 status_cell = "[green]ok[/green]"
                 note = res.last_record_date or "-"
         elif res.status == "dry_run":
             status_cell = "[yellow]dry_run[/yellow]"
-            note = f"{res.chunks} istek parçası"
+            note = t("sync.chunks_note", chunks=res.chunks)
         else:
             status_cell = "[red]degraded[/red]"
             note = f"{res.error_code}: {res.error_message}"
@@ -275,7 +286,7 @@ def sync_command(
         console.print(
             Panel.fit(
                 "\n".join(escape(w) for w in warnings),
-                title="Eksik Eşleşme Uyarısı",
+                title=t("sync.warning_title"),
                 border_style="yellow",
             )
         )
@@ -300,21 +311,22 @@ def parse_command(
 ) -> None:
     """İnternete çıkmadan `raw_records` kayıtlarını işlenmiş tablolara dönüştürür."""
     try:
-        paths = resolve_workspace_path(workspace)
-        with console.status("[cyan]Ham kayıtlar yerel olarak işleniyor...[/cyan]"):
+        paths = _activate_workspace_language(workspace)
+        with console.status(f"[cyan]{t('parse.spinner')}[/cyan]"):
             summary = run_parse(paths, adapter_ids=adapter, reparse=reparse)
     except EngineError as exc:
-        console.print(f"[red]Hata ({exc.code}):[/red] {exc.message}")
+        err_prefix = t("common.error_prefix", code=exc.code)
+        console.print(f"[red]{err_prefix}[/red] {exc.message}")
         raise typer.Exit(code=1) from exc
 
     console.print(
         Panel.fit(
-            f"Değerlendirilen : {summary.total_considered}\n"
-            f"İşlenen (parsed): [green]{summary.parsed}[/green]\n"
-            f"Atlanan (skip)  : [yellow]{summary.skipped}[/yellow]\n"
-            f"Reddedilen      : [red]{summary.rejected}[/red]\n"
-            f"Yeni gözlem     : {summary.observations_inserted}\n"
-            f"Kanıt bağı      : {summary.evidence_linked}",
+            f"{t('parse.considered'):17s}: {summary.total_considered}\n"
+            f"{t('parse.parsed'):17s}: [green]{summary.parsed}[/green]\n"
+            f"{t('parse.skipped'):17s}: [yellow]{summary.skipped}[/yellow]\n"
+            f"{t('parse.rejected'):17s}: [red]{summary.rejected}[/red]\n"
+            f"{t('parse.observations'):17s}: {summary.observations_inserted}\n"
+            f"{t('parse.evidence'):17s}: {summary.evidence_linked}",
             title="mergen parse",
             border_style="green" if summary.rejected == 0 else "yellow",
         )
@@ -332,27 +344,25 @@ def funds_command(
 ) -> None:
     """Veritabanında hazır bulunan fonları ve kapsamlarını listeler."""
     try:
-        paths = resolve_workspace_path(workspace)
+        paths = _activate_workspace_language(workspace)
         funds = list_funds(paths)
     except EngineError as exc:
-        console.print(f"[red]Hata ({exc.code}):[/red] {exc.message}")
+        err_prefix = t("common.error_prefix", code=exc.code)
+        console.print(f"[red]{err_prefix}[/red] {exc.message}")
         raise typer.Exit(code=1) from exc
 
     if not funds:
-        console.print(
-            "[yellow]Veritabanında henüz işlenmiş fon yok.[/yellow] "
-            "Önce `mergen sync` ve `mergen parse` çalıştırın."
-        )
+        console.print(f"[yellow]{t('funds.empty')}[/yellow]")
         return
 
-    table = Table(title="Kayıtlı Fonlar", show_header=True, header_style="bold")
-    table.add_column("Kod", style="cyan", no_wrap=True)
-    table.add_column("ISIN", no_wrap=True)
-    table.add_column("Fon Adı")
-    table.add_column("Tarih Aralığı")
-    table.add_column("Gözlem", justify="right", no_wrap=True)
-    table.add_column("PDR", justify="right", no_wrap=True)
-    table.add_column("Varlık", justify="right", no_wrap=True)
+    table = Table(title=t("funds.title"), show_header=True, header_style="bold")
+    table.add_column(t("funds.col_code"), style="cyan", no_wrap=True)
+    table.add_column(t("funds.col_isin"), no_wrap=True)
+    table.add_column(t("funds.col_name"))
+    table.add_column(t("funds.col_range"))
+    table.add_column(t("funds.col_obs"), justify="right", no_wrap=True)
+    table.add_column(t("funds.col_pdr"), justify="right", no_wrap=True)
+    table.add_column(t("funds.col_holdings"), justify="right", no_wrap=True)
 
     for item in funds:
         span = (
@@ -389,49 +399,90 @@ def clear_command(
 ) -> None:
     """Tüm veritabanını veya yalnızca işlenmiş katmanı (`--parse`) temizler."""
     try:
-        paths = resolve_workspace_path(workspace)
+        paths = _activate_workspace_language(workspace)
     except EngineError as exc:
-        console.print(f"[red]Hata ({exc.code}):[/red] {exc.message}")
+        err_prefix = t("common.error_prefix", code=exc.code)
+        console.print(f"[red]{err_prefix}[/red] {exc.message}")
         raise typer.Exit(code=1) from exc
 
     if not paths.db_path.exists():
-        console.print(f"[yellow]Temizlenecek veritabanı bulunamadı:[/yellow] {paths.db_path}")
+        console.print(f"[yellow]{escape(t('clear.not_found', path=paths.db_path))}[/yellow]")
         return
 
-    if parse_only:
-        prompt = (
-            f"{paths.db_path} içindeki tüm işlenmiş tablolar (düğüm, bağ, olay, gözlem, kanıt) "
-            "silinecek ve ham kayıtlar yeniden işlenmek üzere 'pending' durumuna alınacak. "
-            "Ham veriler korunur. Devam edilsin mi?"
-        )
-    else:
-        prompt = (
-            f"DİKKAT: {paths.db_path} içindeki TÜM ham ve işlenmiş veriler kalıcı olarak silinecek "
-            "(KAP PDR OCR çıktıları dahil — yeniden sync uzun sürebilir). "
-            "config.toml ve tablo şeması korunur. Devam edilsin mi?"
-        )
-
+    prompt = (
+        t("clear.confirm_parse", path=paths.db_path)
+        if parse_only
+        else t("clear.confirm_all", path=paths.db_path)
+    )
     if not yes and not typer.confirm(prompt, default=False):
-        console.print("[dim]İşlem iptal edildi.[/dim]")
+        console.print(f"[dim]{t('clear.cancelled')}[/dim]")
         return
 
     try:
         summary = clear_workspace(paths, parse_only=parse_only)
     except EngineError as exc:
-        console.print(f"[red]Hata ({exc.code}):[/red] {exc.message}")
+        err_prefix = t("common.error_prefix", code=exc.code)
+        console.print(f"[red]{err_prefix}[/red] {exc.message}")
         raise typer.Exit(code=1) from exc
 
-    mode_title = "İşlenmiş katman temizlendi" if parse_only else "Veritabanı sıfırlandı"
+    mode_title = t("clear.done_parse") if parse_only else t("clear.done_all")
     extra_line = (
-        f"\nPending durumuna alınan ham kayıt: {summary.raw_records_reset}"
+        f"\n{t('clear.reset_rows', count=summary.raw_records_reset)}"
         if parse_only
-        else "\nconfig.toml ve veritabanı şeması korundu."
+        else f"\n{t('clear.kept_schema')}"
     )
     console.print(
         Panel.fit(
             f"[bold green]{mode_title}[/bold green]\n"
-            f"Silinen toplam satır: {summary.total_deleted}{extra_line}",
+            f"{t('clear.deleted_rows', count=summary.total_deleted)}{extra_line}",
             title="mergen clear",
             border_style="green",
         )
     )
+
+
+@app.command("language")
+def language_command(
+    show_list: Annotated[
+        bool,
+        typer.Option("--list", help="Desteklenen arayüz dillerini listeler."),
+    ] = False,
+    set_code: Annotated[
+        str | None,
+        typer.Option("--set", help="Etkin arayüz dilini değiştirir (ör. tr, en)."),
+    ] = None,
+    workspace: Annotated[
+        Path | None,
+        typer.Option("--workspace", help="Özel çalışma alanı klasörü yolu."),
+    ] = None,
+) -> None:
+    """Arayüz dilini görüntüler, listeler veya değiştirir (ham veriler çevrilmez)."""
+    paths = _activate_workspace_language(workspace)
+    if set_code is not None:
+        try:
+            chosen = set_language(paths.config_path, set_code)
+        except EngineError as exc:
+            err_prefix = t("common.error_prefix", code=exc.code)
+            console.print(f"[red]{err_prefix}[/red] {exc.message}")
+            raise typer.Exit(code=1) from exc
+        console.print(
+            f"[green]{t('lang.updated', code=chosen, name=SUPPORTED_LANGUAGES[chosen])}[/green]"
+        )
+        console.print(f"[dim]{t('lang.note')}[/dim]")
+        return
+
+    current = get_language(paths.config_path)
+    if show_list:
+        table = Table(title=t("lang.title"), show_header=True, header_style="bold")
+        table.add_column(t("lang.col_code"), style="cyan", no_wrap=True)
+        table.add_column(t("lang.col_name"))
+        table.add_column(t("lang.col_status"))
+        for code, name in SUPPORTED_LANGUAGES.items():
+            status = f"[green]{t('lang.active')}[/green]" if code == current else "-"
+            table.add_row(code, name, status)
+        console.print(table)
+        console.print(f"[dim]{t('lang.note')}[/dim]")
+        return
+
+    console.print(t("lang.current", code=current, name=SUPPORTED_LANGUAGES[current]))
+    console.print(f"[dim]{t('lang.note')}[/dim]")
