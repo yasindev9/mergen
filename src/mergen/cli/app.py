@@ -530,6 +530,10 @@ def analyze_command(
         int,
         typer.Option("--max-chains", help="Gösterilecek azami olay zinciri sayısı."),
     ] = 8,
+    verbose: Annotated[
+        bool,
+        typer.Option("--verbose", "-v", help="Aday SPK eşleşmelerini ve teknik notları gösterir."),
+    ] = False,
     workspace: Annotated[
         Path | None,
         typer.Option("--workspace", help="Özel çalışma alanı klasörü yolu."),
@@ -571,7 +575,7 @@ def analyze_command(
         return
 
     if chosen_fmt == "markdown":
-        rendered = render_markdown(report, max_chains=max_chains)
+        rendered = render_markdown(report, max_chains=max_chains, verbose=verbose)
         if out is not None:
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_text(rendered, encoding="utf-8")
@@ -580,8 +584,11 @@ def analyze_command(
             typer.echo(rendered)
         return
 
-    render_rich(console, report, max_chains=max_chains)
+    render_rich(console, report, max_chains=max_chains, verbose=verbose)
     if out is not None:
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(render_markdown(report, max_chains=max_chains), encoding="utf-8")
+        out.write_text(
+            render_markdown(report, max_chains=max_chains, verbose=verbose),
+            encoding="utf-8",
+        )
         console.print(f"[green]{escape(t('analyze.saved_file', path=out))}[/green]")

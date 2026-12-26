@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from mergen.analysis import (
+    ChainNode,
     ChainTarget,
     HoldingPosition,
     PortfolioSnapshot,
     RawEventInput,
     build_event_chains,
+    collapse_repeated_disclosures,
     diff_all_snapshots,
+    extract_context_snippet,
     match_spk_event_to_target,
 )
 
@@ -149,3 +152,88 @@ def test_build_event_chains_orders_chronologically_and_respects_as_of() -> None:
     assert comp_chain.pdr_changes_count == 1
     assert "KAP-001" in sources and "SPK-001" in sources
     assert all("future" not in s.source_url for s in sources.values())
+
+
+def test_per_event_spk_sources_safe_snippet_context_and_collapse() -> None:
+    fund = ChainTarget(
+        "f_rbh",
+        "RBH",
+        "ALBARAKA PORTFÖY KATILIM HİSSE SENEDİ FONU",
+        is_fund=True,
+    )
+    selec = ChainTarget("c_sel", "SELEC", "SELÇUK ECZA DEPOSU TİCARET VE SANAYİ A.Ş.")
+    # Two distinct items sharing the SAME SPK PDF URL must keep separate citations & excerpts.
+    spk_same_pdf_1 = RawEventInput(
+        event_id="spk_1",
+        entity_id=None,
+        event_type="bulletin_item",
+        effective_date="2026-10-27",
+        published_at="2026-10-27",
+        fetched_at="2026-12-26",
+        title="SPK 2026/77 · A.1 Suç Duyuruları",
+        summary="Selçuk Ecza",
+        source_url="https://spk.example/2026-77.pdf",
+        raw_excerpt=(
+            "Önceki alakasız madde Aztek Teknoloji AŞ hakkındadır. "
+            "a) Selçuk Ecza Deposu Ticaret ve Sanayi AŞ (SELEC) pay piyasasında "
+            "gerçekleştirilen işlemlerde suç duyurusu kararı alındı."
+        ),
+    )
+    spk_same_pdf_2 = RawEventInput(
+        event_id="spk_2",
+        entity_id=None,
+        event_type="bulletin_item",
+        effective_date="2026-10-27",
+        published_at="2026-10-27",
+        fetched_at="2026-12-26",
+        title="SPK 2026/77 · E.3 Devredilen Fonlar",
+        summary="Albaraka Portföy",
+        source_url="https://spk.example/2026-77.pdf",
+        raw_excerpt="Albaraka Portföy Yönetimi AŞ tarafından başka bir fon devralındı.",
+    )
+    history = {
+        "c_sel": [("2026-06-30", 3.62), ("2026-07-31", None), ("2026-11-30", None)],
+    }
+    chains, sources = build_event_chains(
+        fund_target=fund,
+        companies=[selec],
+        snapshot_diffs=[],
+        latest_holdings={},
+        disclosures=[],
+        spk_events=[spk_same_pdf_1, spk_same_pdf_2],
+        holding_history=history,
+    )
+    assert len(sources) == 2
+
+    sel_chain = next(c for c in chains if c.ticker == "SELEC")
+    sel_node = sel_chain.nodes[0]
+    assert sel_node.portfolio_context is not None
+    assert "2026-07-31 raporunda çıkmıştı" in sel_node.portfolio_context
+    assert "88 gün sonra" in sel_node.portfolio_context
+    assert sel_node.snippet is not None and "SELEC" in sel_node.snippet
+    assert "Aztek" not in sel_node.snippet
+
+    fund_chain = next(c for c in chains if c.is_fund)
+    assert fund_chain.scope_label is not None and "Yönetim Şirketi" in fund_chain.scope_label
+
+    # Safe snippet clipping never breaks words mid-way.
+    long_text = (
+        "Başlangıç cümlesi biraz uzundur ve detay içerir. "
+        + " ".join(["kelime"] * 50)
+        + " SELEC pay piyasası kararı alınmıştır. "
+        + " ".join(["sonraki"] * 40)
+    )
+    snip = extract_context_snippet(long_text, selec, max_chars=140)
+    assert "SELEC" in snip
+    assert snip.startswith("…") and snip.endswith("…")
+
+    # Repeated routine disclosures collapse cleanly.
+    repeated = (
+        ChainNode("kap_oda", "2026-12-22", "2026-12-22", "MAVI · 22.12.2026 Tarihli Geri Alım", ""),
+        ChainNode("kap_oda", "2026-12-23", "2026-12-23", "MAVI · 23.12.2026 Tarihli Geri Alım", ""),
+        ChainNode("kap_oda", "2026-12-25", "2026-12-25", "MAVI · 25.12.2026 Tarihli Geri Alım", ""),
+    )
+    collapsed = collapse_repeated_disclosures(repeated)
+    assert len(collapsed) == 1
+    assert collapsed[0].title == "3x Geri Alım (2026-12-22 → 2026-12-25)"
+

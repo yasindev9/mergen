@@ -1,4 +1,4 @@
-"""Rich console, Markdown, and JSON renderers for `mergen analyze`."""
+"""Rich console, Markdown, and JSON renderers for `mergen analyze` (jargon-free UX)."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.tree import Tree
 
+from mergen.analysis import collapse_repeated_disclosures
 from mergen.analysis.portfolio_diff import HoldingChange
 from mergen.i18n import t
 from mergen.pipeline.analyze_service import AnalyzeReport, report_to_dict
@@ -25,6 +26,19 @@ _ALLOC_LABELS: dict[str, str] = {
     "vm": "Vadeli Mevduat",
     "fb": "Finansman Bonosu",
 }
+_SOURCE_LABELS: dict[str, str] = {
+    "tr_tefas": "TEFAS",
+    "tr_evds": "EVDS",
+    "tr_kap": "KAP PDR",
+    "tr_kap_oda": "KAP ÖDA",
+    "tr_spk": "SPK",
+}
+_INDEX_LABELS: dict[str, str] = {
+    "TP.MK.G.BILESIK": "BIST 100 Getiri",
+    "TP.MK.F.BILESIK": "BIST 100 Fiyat",
+    "TP.MK.F.BILESIK.TUM": "BIST Tüm-100",
+    "TP.MK.G.BILESIK.TUM": "BIST Tüm-100 Getiri",
+}
 
 
 def _sparkline(values: tuple[float, ...]) -> str:
@@ -34,7 +48,7 @@ def _sparkline(values: tuple[float, ...]) -> str:
     hi = max(values)
     span = hi - lo
     if span <= 0:
-        return _SPARK_CHARS[3] * min(len(values), 16)
+        return _SPARK_CHARS[3] * min(len(values), 14)
     chars: list[str] = []
     for val in values:
         idx = int(round(((val - lo) / span) * (len(_SPARK_CHARS) - 1)))
@@ -87,6 +101,14 @@ def _pct_style(val: float | None) -> str:
     return f"[{color}]{val:+.2f}%[/{color}]"
 
 
+def _hhi_label(val: float) -> str:
+    if val < 0.10:
+        return "dağınık"
+    if val < 0.20:
+        return "orta"
+    return "yoğun"
+
+
 def _fmt_tickers(changes: tuple[HoldingChange, ...], *, prefix: str, color: str) -> str:
     if not changes:
         return "[dim]-[/dim]"
@@ -96,30 +118,56 @@ def _fmt_tickers(changes: tuple[HoldingChange, ...], *, prefix: str, color: str)
     return ", ".join(shown)
 
 
+def _friendly_source(adapter_id: str) -> str:
+    return _SOURCE_LABELS.get(adapter_id, adapter_id)
+
+
+def _friendly_index(index_code: str, adjustment: str) -> str:
+    if index_code in _INDEX_LABELS:
+        return _INDEX_LABELS[index_code]
+    return f"{index_code} ({'Getiri' if adjustment == 'total_return' else 'Fiyat'})"
+
+
+def _window_display(label: str) -> str:
+    mapping = {
+        "all": "tüm aralık",
+        "1m": "son 1 ay",
+        "3m": "son 3 ay",
+        "6m": "son 6 ay",
+        "1y": "son 1 yıl",
+        "ytd": "yıl başından beri",
+        "custom": "özel aralık",
+    }
+    return mapping.get(label, label)
+
+
 def render_rich(
     console: Console,
     report: AnalyzeReport,
     *,
     max_chains: int = 8,
     max_oda_per_entity: int = 4,
+    verbose: bool = False,
 ) -> None:
-    """Render visual analysis report with sparklines, monthly PDR table, and event tree."""
+    """Render clean, plain-Turkish visual analysis report."""
     health_parts: list[str] = []
     for h in report.adapter_health:
+        label = _friendly_source(h.adapter_id)
         if h.last_error_code == "unresolved_isin":
-            health_parts.append(f"[yellow]{escape(h.adapter_id)}: eksik[/yellow]")
+            health_parts.append(f"[yellow]{escape(label)} (eksik var)[/yellow]")
         elif h.health_status == "ok":
-            health_parts.append(f"[green]{escape(h.adapter_id)}: ok[/green]")
+            health_parts.append(f"[green]{escape(label)} ✓[/green]")
         else:
             health_parts.append(
-                f"[red]{escape(h.adapter_id)}: {escape(h.health_status)}[/red]"
+                f"[red]{escape(label)} ({escape(h.health_status)})[/red]"
             )
     health_line = " · ".join(health_parts) if health_parts else "-"
 
     header_lines = [
         f"[bold cyan]{escape(report.fund_code)}[/bold cyan] · {escape(report.fund_name)}",
         f"{t('analyze.period')}: {report.window.start_iso} → {report.window.end_iso} "
-        f"({report.window.label})   |   as_of: {report.window.as_of_iso}",
+        f"({_window_display(report.window.label)})   |   "
+        f"{t('analyze.cutoff')}: {report.window.as_of_iso}",
         f"{t('analyze.profile')}: [bold]{escape(report.metrics.profile.label_tr)}[/bold]   |   "
         f"ISIN: {escape(report.fund_isin or '-')}",
         f"{t('analyze.coverage')}: {health_line}",
@@ -132,10 +180,21 @@ def render_rich(
     console.print(
         Panel.fit(
             "\n".join(header_lines),
-            title=f"mergen analyze · {escape(report.fund_code)}",
+            title=f"mergen · {escape(report.fund_code)}",
             border_style="yellow" if report.warnings else "cyan",
         )
     )
+
+    # 0) Plain-Turkish Highlights Box
+    if report.highlights:
+        hl_lines = [f"• {escape(bullet)}" for bullet in report.highlights]
+        console.print(
+            Panel.fit(
+                "\n".join(hl_lines),
+                title=t("analyze.sec_highlights"),
+                border_style="green",
+            )
+        )
 
     # 1) Period summary & monthly averages + sparklines
     sum_tbl = Table(
@@ -154,17 +213,17 @@ def render_rich(
     inv = report.metrics.investors
     flow = report.metrics.net_flow
     nav_delta = (
-        f"{_pct_style(nav.pct_change)} ({nav.monthly_avg_pct:+.2f}%/ay)"
+        f"{_pct_style(nav.pct_change)}\n({nav.monthly_avg_pct:+.2f}%/ay)"
         if nav.monthly_avg_pct is not None
         else _pct_style(nav.pct_change)
     )
     aum_delta = (
-        f"{_pct_style(aum.pct_change)} ({_fmt_money(aum.monthly_avg_abs)}/ay)"
+        f"{_pct_style(aum.pct_change)}\n({_fmt_money(aum.monthly_avg_abs)}/ay)"
         if aum.monthly_avg_abs is not None
         else _pct_style(aum.pct_change)
     )
     inv_delta = (
-        f"{_pct_style(inv.pct_change)} ({inv.monthly_avg_abs:+.0f}/ay)"
+        f"{_pct_style(inv.pct_change)}\n({inv.monthly_avg_abs:+.0f}/ay)"
         if inv.monthly_avg_abs is not None
         else _pct_style(inv.pct_change)
     )
@@ -195,16 +254,16 @@ def render_rich(
             t("analyze.metric_flow"),
             "-",
             "-",
-            f"[{flow_color}]{_fmt_money(flow.total_flow_try)}[/{flow_color}] "
+            f"[{flow_color}]{_fmt_money(flow.total_flow_try)}[/{flow_color}]\n"
             f"({_fmt_money(flow.monthly_avg_flow_try)}/ay)",
-            f"[dim]{flow.days_counted}g[/dim]",
+            f"[dim]{flow.days_counted} iş günü[/dim]",
         )
     else:
         sum_tbl.add_row(
             t("analyze.metric_flow"),
             "-",
             "-",
-            f"[dim][{flow.status}] {escape(flow.reason or '')}[/dim]",
+            f"[dim]{escape(flow.reason or '-')}[/dim]",
             "-",
         )
     console.print(sum_tbl)
@@ -217,39 +276,28 @@ def render_rich(
         console.print(f"  [dim]{t('analyze.asset_mix')}:[/dim] " + "  ·  ".join(mix_parts))
         console.print()
 
-    # 2) Benchmark comparison (`lag=+1` aware)
+    # 2) Benchmark comparison (plain labels; next-day alignment explained clearly)
     bm_tbl = Table(title=t("analyze.sec_benchmark"), show_header=True, header_style="bold")
     bm_tbl.add_column(t("analyze.col_index"), style="cyan", no_wrap=True)
-    bm_tbl.add_column(t("analyze.col_type"), no_wrap=True)
     bm_tbl.add_column(t("analyze.col_return"), justify="right", no_wrap=True)
     bm_tbl.add_column(t("analyze.col_spread"), justify="right", no_wrap=True)
-    bm_tbl.add_column("lag=0", justify="right", no_wrap=True)
-    bm_tbl.add_column("lag=1", justify="right", no_wrap=True)
+    bm_tbl.add_column(t("analyze.col_same_day"), justify="right", no_wrap=True)
+    bm_tbl.add_column(t("analyze.col_next_day"), justify="right", no_wrap=True)
     bm_tbl.add_column("Beta", justify="right", no_wrap=True)
     bm_tbl.add_column(t("analyze.col_days"), justify="right", no_wrap=True)
 
     for bm in report.metrics.benchmarks:
+        idx_label = _friendly_index(bm.index_code, bm.price_adjustment)
         if bm.status != "ok":
-            bm_tbl.add_row(
-                bm.index_code,
-                bm.price_adjustment,
-                f"[dim]{bm.status}[/dim]",
-                "-",
-                "-",
-                "-",
-                "-",
-                "0",
-            )
+            bm_tbl.add_row(idx_label, f"[dim]{bm.status}[/dim]", "-", "-", "-", "-", "0")
             continue
-        type_label = "Getiri" if bm.price_adjustment == "total_return" else "Fiyat"
         spread_str = (
             f"[green]{bm.spread_pts:+.2f}p[/green]"
             if (bm.spread_pts or 0) > 0
             else f"[red]{bm.spread_pts:+.2f}p[/red]"
         )
         bm_tbl.add_row(
-            bm.index_code.removeprefix("TP.MK."),
-            type_label,
+            idx_label,
             _pct_style(bm.index_return_pct),
             spread_str if bm.spread_pts is not None else "-",
             _fmt_num(bm.corr_lag0, decimals=3),
@@ -258,6 +306,7 @@ def render_rich(
             str(bm.aligned_days),
         )
     console.print(bm_tbl)
+    console.print(f"  [dim]{t('analyze.benchmark_note')}[/dim]")
     if report.metrics.profile.is_participation:
         console.print(
             f"  [dim]{t('analyze.katilim_note')}: "
@@ -270,8 +319,8 @@ def render_rich(
         max_turn = max((d.turnover_pct for d in report.monthly_diffs), default=1.0) or 1.0
         pdr_tbl = Table(title=t("analyze.sec_portfolio"), show_header=True, header_style="bold")
         pdr_tbl.add_column(t("analyze.col_step"), no_wrap=True)
-        pdr_tbl.add_column("Turnover", no_wrap=True)
-        pdr_tbl.add_column("HHI", justify="right", no_wrap=True)
+        pdr_tbl.add_column(t("analyze.col_turnover"), no_wrap=True)
+        pdr_tbl.add_column(t("analyze.col_concentration"), justify="right", no_wrap=True)
         pdr_tbl.add_column(t("analyze.col_entered"))
         pdr_tbl.add_column(t("analyze.col_exited"))
         for st in report.monthly_diffs:
@@ -281,7 +330,7 @@ def render_rich(
             pdr_tbl.add_row(
                 step_label,
                 turn_cell,
-                f"{st.hhi_prev:.4f} → {st.hhi_curr:.4f}",
+                f"{st.hhi_curr:.3f} ({_hhi_label(st.hhi_curr)})",
                 _fmt_tickers(st.entered, prefix="+", color="green"),
                 _fmt_tickers(st.exited, prefix="-", color="red"),
             )
@@ -295,8 +344,8 @@ def render_rich(
             mv_tbl = Table(
                 title=(
                     f"{t('analyze.top_movers')} ({ov.from_date} → {ov.to_date} · "
-                    f"Top-5: %{ov.top5_weight_pct:.1f} · "
-                    f"HHI: {ov.hhi_prev:.4f} → {ov.hhi_curr:.4f})"
+                    f"İlk 5: %{ov.top5_weight_pct:.1f} · "
+                    f"Yoğunlaşma: {ov.hhi_prev:.3f} → {ov.hhi_curr:.3f})"
                 ),
                 show_header=True,
                 header_style="bold",
@@ -325,7 +374,7 @@ def render_rich(
             console.print(mv_tbl)
     console.print()
 
-    # 4) Chronological Event Chains (rich.tree)
+    # 4) Chronological Event Chains (safe snippets + exit->SPK context + collapsed ODA repeats)
     shown_refs: set[str] = set()
     active_chains = [
         ch
@@ -336,29 +385,35 @@ def render_rich(
     if active_chains:
         tree = Tree(f"[bold cyan]{t('analyze.sec_chains')}[/bold cyan]")
         for ch in active_chains:
+            heading_name = ch.scope_label or ch.name[:44]
             weight_tag = (
-                f" [dim](%{ch.latest_weight_pct:.2f})[/dim]"
-                if ch.latest_weight_pct is not None
+                f" [dim](güncel %{ch.latest_weight_pct:.2f})[/dim]"
+                if ch.latest_weight_pct is not None and not ch.is_fund
                 else ""
             )
-            stats_tag = (
-                f" [dim]· PDR:{ch.pdr_changes_count} KAP:{ch.disclosure_count} "
-                f"SPK:{ch.spk_matched_count}[/dim]"
-            )
+            stats_parts: list[str] = []
+            if ch.pdr_changes_count:
+                stats_parts.append(f"{ch.pdr_changes_count} rapor")
+            if ch.disclosure_count:
+                stats_parts.append(f"{ch.disclosure_count} bildirim")
+            if ch.spk_matched_count:
+                stats_parts.append(f"{ch.spk_matched_count} SPK")
+            stats_tag = f" [dim]· {' · '.join(stats_parts)}[/dim]" if stats_parts else ""
             branch = tree.add(
-                f"[bold]{escape(ch.ticker)}[/bold] {escape(ch.name[:42])}{weight_tag}{stats_tag}"
+                f"[bold]{escape(ch.ticker)}[/bold] {escape(heading_name)}{weight_tag}{stats_tag}"
             )
-            # Keep ALL PDR changes & ALL matched SPK items; cap noisy KAP ODA & review items.
-            oda_nodes = [n for n in ch.nodes if n.node_type == "kap_oda"]
-            rev_nodes = [n for n in ch.nodes if n.node_type == "spk_review"]
+
+            collapsed = collapse_repeated_disclosures(ch.nodes)
+            oda_nodes = [n for n in collapsed if n.node_type == "kap_oda"]
+            rev_nodes = [n for n in collapsed if n.node_type == "spk_review"]
             keep_oda = set(id(n) for n in oda_nodes[-max_oda_per_entity:])
-            keep_rev = set(id(n) for n in rev_nodes[:2])
+            keep_rev = set(id(n) for n in rev_nodes[:2]) if verbose else set()
 
             hidden_oda = len(oda_nodes) - len(keep_oda)
             if hidden_oda > 0:
-                branch.add(f"[dim]... {hidden_oda} önceki KAP ÖDA bildirimi daha[/dim]")
+                branch.add(f"[dim]... {hidden_oda} önceki bildirim grubu daha[/dim]")
 
-            for n in ch.nodes:
+            for n in collapsed:
                 if n.node_type == "kap_oda" and id(n) not in keep_oda:
                     continue
                 if n.node_type == "spk_review" and id(n) not in keep_rev:
@@ -367,20 +422,26 @@ def render_rich(
                 if n.ref_id and n.ref_id in report.sources:
                     shown_refs.add(n.ref_id)
                 if n.node_type == "pdr_entered":
-                    badge = "[green]+ PDR[/green]"
+                    badge = "[green]+ Girdi[/green]"
                 elif n.node_type == "pdr_exited":
-                    badge = "[red]- PDR[/red]"
+                    badge = "[red]- Çıktı[/red]"
                 elif n.node_type == "pdr_increased":
-                    badge = "[cyan]▲ PDR[/cyan]"
+                    badge = "[cyan]▲ Arttı[/cyan]"
                 elif n.node_type == "pdr_decreased":
-                    badge = "[yellow]▼ PDR[/yellow]"
+                    badge = "[yellow]▼ Azaldı[/yellow]"
                 elif n.node_type == "kap_oda":
                     badge = "[white]● KAP[/white]"
                 elif n.node_type == "spk_matched":
                     badge = "[magenta]★ SPK[/magenta]"
                 else:
                     badge = "[dim]? SPK aday[/dim]"
-                branch.add(f"{n.date}  {badge}  {escape(n.title[:92])}{ref_tag}")
+
+                item_node = branch.add(f"{n.date}  {badge}  {escape(n.title[:96])}{ref_tag}")
+                if n.node_type in ("spk_matched", "spk_review"):
+                    if n.portfolio_context:
+                        item_node.add(f"[yellow]↳ {escape(n.portfolio_context)}[/yellow]")
+                    if n.snippet:
+                        item_node.add(f"[dim]\"{escape(n.snippet)}\"[/dim]")
         console.print(tree)
         console.print()
 
@@ -401,20 +462,25 @@ def render_rich(
 
     saved_note = (
         f" · {t('analyze.saved_note', count=report.metrics_saved)}"
-        if report.metrics_saved > 0
+        if (verbose and report.metrics_saved > 0)
         else ""
     )
     console.print(f"[dim]{t('analyze.neutral_disclaimer')}{saved_note}[/dim]")
 
 
-def render_markdown(report: AnalyzeReport, *, max_chains: int = 8) -> str:
-    """Render a clean shareable Markdown report."""
+def render_markdown(
+    report: AnalyzeReport,
+    *,
+    max_chains: int = 8,
+    verbose: bool = False,
+) -> str:
+    """Render a clean, jargon-free shareable Markdown report."""
     lines: list[str] = [
         f"# mergen · {report.fund_code} ({report.fund_name})",
         "",
         f"- **Dönem:** `{report.window.start_iso}` → `{report.window.end_iso}` "
-        f"(`{report.window.label}`)",
-        f"- **`as_of`:** `{report.window.as_of_iso}`",
+        f"({_window_display(report.window.label)})",
+        f"- **Veri kesiti:** `{report.window.as_of_iso}`",
         f"- **Profil:** {report.metrics.profile.label_tr}",
         f"- **ISIN:** `{report.fund_isin or '-'}`",
     ]
@@ -422,6 +488,11 @@ def render_markdown(report: AnalyzeReport, *, max_chains: int = 8) -> str:
         lines.extend(["", "> **Uyarılar:**"])
         for w in report.warnings:
             lines.append(f"> - {w}")
+
+    if report.highlights:
+        lines.extend(["", "## Öne Çıkanlar", ""])
+        for bullet in report.highlights:
+            lines.append(f"- {bullet}")
 
     nav, aum, inv, flow = (
         report.metrics.nav,
@@ -432,39 +503,41 @@ def render_markdown(report: AnalyzeReport, *, max_chains: int = 8) -> str:
     lines.extend(
         [
             "",
-            "## 1. Dönem Özeti",
+            "## 1. Dönem Özeti (TEFAS)",
             "",
             "| Gösterge | Başlangıç | Bitiş | Değişim |",
             "| :--- | ---: | ---: | ---: |",
             f"| Birim Pay Fiyatı | {_fmt_num(nav.start_value, decimals=4)} TL | "
             f"{_fmt_num(nav.end_value, decimals=4)} TL | {_fmt_num(nav.pct_change)}% |",
-            f"| AUM | {_fmt_money_plain(aum.start_value)} | "
+            f"| Fon Büyüklüğü (AUM) | {_fmt_money_plain(aum.start_value)} | "
             f"{_fmt_money_plain(aum.end_value)} | {_fmt_num(aum.pct_change)}% |",
-            f"| Yatırımcı | {_fmt_num(inv.start_value, decimals=0)} | "
+            f"| Yatırımcı Sayısı | {_fmt_num(inv.start_value, decimals=0)} | "
             f"{_fmt_num(inv.end_value, decimals=0)} | {_fmt_num(inv.pct_change)}% |",
-            f"| Net Para Akışı | - | - | {_fmt_money(flow.total_flow_try)} |",
+            f"| Tahmini Net Para Akışı | - | - | {_fmt_money(flow.total_flow_try)} |",
             "",
-            "## 2. Endeks Kıyası (`lag=+1`)",
+            "## 2. Piyasa Kıyası (EVDS · Ertesi Gün Uyumu)",
             "",
-            "| Endeks | Tip | Getiri | Fark | lag=0 | lag=+1 | Beta | Gün |",
-            "| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |",
+            "| Endeks | Getiri | Fark | Aynı gün | Ertesi gün | Beta | İş Günü |",
+            "| :--- | ---: | ---: | ---: | ---: | ---: | ---: |",
         ]
     )
     for bm in report.metrics.benchmarks:
+        idx_label = _friendly_index(bm.index_code, bm.price_adjustment)
         lines.append(
-            f"| `{bm.index_code}` | {bm.price_adjustment} | {_fmt_num(bm.index_return_pct)}% | "
-            f"{_fmt_num(bm.spread_pts)} p | {_fmt_num(bm.corr_lag0, decimals=4)} | "
-            f"{_fmt_num(bm.corr_lag1, decimals=4)} | {_fmt_num(bm.rolling_beta, decimals=3)} | "
+            f"| {idx_label} | {_fmt_num(bm.index_return_pct)}% | "
+            f"{_fmt_num(bm.spread_pts)} p | {_fmt_num(bm.corr_lag0, decimals=3)} | "
+            f"{_fmt_num(bm.corr_lag1, decimals=3)} | {_fmt_num(bm.rolling_beta, decimals=2)} | "
             f"{bm.aligned_days} |"
         )
+    lines.extend(["", f"*{t('analyze.benchmark_note')}*"])
 
     if report.monthly_diffs:
         lines.extend(
             [
                 "",
-                "## 3. Ay Ay Portföy Değişimi",
+                "## 3. Ay Ay Portföy Değişimi (KAP PDR)",
                 "",
-                "| Geçiş | Turnover | HHI | Giren | Çıkan |",
+                "| Geçiş | Aylık Değişim | Yoğunlaşma | Giren | Çıkan |",
                 "| :--- | ---: | :--- | :--- | :--- |",
             ]
         )
@@ -473,20 +546,42 @@ def render_markdown(report: AnalyzeReport, *, max_chains: int = 8) -> str:
             ext_txt = ", ".join(f"-{c.ticker}" for c in st.exited) or "-"
             lines.append(
                 f"| `{st.from_date}` → `{st.to_date}` | {st.turnover_pct:.1f}% | "
-                f"{st.hhi_prev:.4f} → {st.hhi_curr:.4f} | {ent_txt} | {ext_txt} |"
+                f"{st.hhi_curr:.3f} ({_hhi_label(st.hhi_curr)}) | {ent_txt} | {ext_txt} |"
             )
 
-    lines.extend(["", "## 4. Olaylar Zinciri"])
-    for ch in report.event_chains[:max_chains]:
-        if not ch.nodes:
-            continue
-        lines.append(f"\n### {ch.ticker} · {ch.name}")
-        for n in ch.nodes[:12]:
+    lines.extend(["", "## 4. Olaylar ve Portföy Bağlantısı"])
+    active_chains = [
+        ch
+        for ch in report.event_chains
+        if ch.nodes and (ch.is_fund or ch.spk_matched_count > 0 or ch.pdr_changes_count > 0)
+    ][:max_chains]
+    shown_refs: set[str] = set()
+    for ch in active_chains:
+        heading_name = ch.scope_label or ch.name
+        w_txt = (
+            f" (güncel %{ch.latest_weight_pct:.2f})"
+            if ch.latest_weight_pct is not None and not ch.is_fund
+            else ""
+        )
+        lines.append(f"\n### {ch.ticker} · {heading_name}{w_txt}")
+        collapsed = collapse_repeated_disclosures(ch.nodes)
+        for n in collapsed:
+            if n.node_type == "spk_review" and not verbose:
+                continue
             ref = f" `[{n.ref_id}]`" if n.ref_id else ""
-            lines.append(f"- `{n.date}` **{n.node_type}** — {n.title}{ref}")
+            if n.ref_id and n.ref_id in report.sources:
+                shown_refs.add(n.ref_id)
+            lines.append(f"- `{n.date}` **{n.title}**{ref}")
+            if n.node_type in ("spk_matched", "spk_review"):
+                if n.portfolio_context:
+                    lines.append(f"  - *Bağlam:* {n.portfolio_context}")
+                if n.snippet:
+                    lines.append(f"  - *Alıntı:* \"{n.snippet}\"")
 
     lines.extend(["", "## 5. Kaynaklar", ""])
-    for ref, src in list(sorted(report.sources.items()))[:25]:
+    ordered_refs = sorted(shown_refs, key=lambda r: (0 if r.startswith("SPK-") else 1, r))
+    for ref in ordered_refs[:25]:
+        src = report.sources[ref]
         lines.append(
             f"- `[{ref}]` {src.source_url} "
             f"(yayın: {src.published_at}, alım: {src.fetched_at})"

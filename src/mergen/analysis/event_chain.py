@@ -1,9 +1,10 @@
-"""Smart SPK matching (`rapidfuzz` + full-title rules) and chronological event chains."""
+"""Smart SPK matching, safe excerpt extraction, portfolio context notes, and event chains."""
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from datetime import date
 from typing import Literal
 
 from rapidfuzz import fuzz
@@ -40,6 +41,16 @@ _TR_TRANS = str.maketrans(
     }
 )
 _NON_ALNUM_RE = re.compile(r"[^A-Z0-9]+")
+_LEADING_DATE_RE = re.compile(r"^\s*\d{2}[./]\d{2}[./]\d{4}\s*(?:tarihli\s+)?", re.IGNORECASE)
+_SENTENCE_END_RE = re.compile(r"[.;!?\n]")
+_SANCTION_KEYWORDS = (
+    "SUC DUYUR",
+    "YAPTIRIM",
+    "TEDBIR",
+    "ISLEM YASAG",
+    "LISANS",
+    "IDARI PARA CEZA",
+)
 _LEGAL_SUFFIX_TOKENS = frozenset(
     {
         "A",
@@ -59,7 +70,6 @@ _LEGAL_SUFFIX_TOKENS = frozenset(
         "ANONIM",
     }
 )
-# Common words that can appear in unrelated SPK prose or collide across issuers.
 _GENERIC_SINGLE_TOKENS = frozenset(
     {
         "HAREKET",
@@ -147,7 +157,6 @@ _GENERIC_SINGLE_TOKENS = frozenset(
         "NATUREL",
     }
 )
-# Keep fuzzy comparisons anchored to at least 2 core tokens to avoid generic word hits.
 _NODE_ORDER: dict[NodeType, int] = {
     "pdr_entered": 1,
     "pdr_increased": 2,
@@ -197,13 +206,14 @@ class SpkMatch:
 
 @dataclass(frozen=True)
 class CitationSource:
-    """Deduplicated source record referenced by short inline tags like `[KAP-001]`."""
+    """Per-event deduplicated source record referenced by short inline tags."""
 
     ref_id: str
     source_url: str
     published_at: str
     fetched_at: str
     raw_excerpt: str
+    event_title: str = ""
 
 
 @dataclass(frozen=True)
@@ -216,11 +226,16 @@ class ChainNode:
     title: str
     summary: str
     ref_id: str | None = None
+    snippet: str | None = None
+    portfolio_context: str | None = None
+    scope_label: str | None = None
+    is_sanction: bool = False
     match_method: str | None = None
     match_score: float | None = None
     weight_prev: float | None = None
     weight_curr: float | None = None
     delta_pts: float | None = None
+    repeat_count: int = 1
 
 
 @dataclass(frozen=True)
@@ -237,6 +252,7 @@ class EntityEventChain:
     disclosure_count: int
     spk_matched_count: int
     spk_review_count: int
+    scope_label: str | None = None
 
 
 def normalize_tr_text(text: str) -> str:
@@ -260,6 +276,93 @@ def _contains_token_seq(haystack_tokens: list[str], needle_tokens: list[str]) ->
         if haystack_tokens[i : i + n] == needle_tokens:
             return True
     return False
+
+
+def _is_sanction_item(title: str, snippet: str) -> bool:
+    norm = normalize_tr_text(f"{title} {snippet}")
+    return any(kw in norm for kw in _SANCTION_KEYWORDS)
+
+
+def extract_context_snippet(
+    raw_text: str,
+    target: ChainTarget,
+    *,
+    max_chars: int = 260,
+) -> str:
+    """Extract a boundary-safe snippet centered on `target` without chopping words mid-way."""
+    cleaned = " ".join(raw_text.replace("\r", " ").replace("\n", " ").split())
+    if not cleaned:
+        return ""
+
+    # Locate the first appearance of ticker, first distinctive word, or company stem.
+    norm_cleaned = cleaned.translate(_TR_TRANS).upper()
+    probes: list[str] = []
+    if target.is_fund:
+        core = _core_tokens(target.name)
+        if len(core) >= 2:
+            probes.append(" ".join(core[:2]))
+        probes.append(target.ticker.translate(_TR_TRANS).upper())
+    else:
+        probes.append(f"({target.ticker.translate(_TR_TRANS).upper()})")
+        core = _core_tokens(target.name)
+        if len(core) >= 2:
+            probes.append(" ".join(core[:2]))
+        distinctive = [t for t in core if t not in _GENERIC_SINGLE_TOKENS and len(t) >= 5]
+        if distinctive:
+            probes.append(distinctive[0])
+        probes.append(target.ticker.translate(_TR_TRANS).upper())
+
+    match_pos = -1
+    for probe in probes:
+        if not probe:
+            continue
+        idx = norm_cleaned.find(probe)
+        if idx != -1:
+            match_pos = idx
+            break
+
+    if match_pos == -1:
+        if len(cleaned) <= max_chars:
+            return cleaned
+        # Cut cleanly at last full word boundary and mark continuation clearly.
+        end = cleaned.rfind(" ", 0, max_chars)
+        end = end if end > max_chars // 2 else max_chars
+        return f"{cleaned[:end].rstrip(' ,;:-')}…"
+
+    # Expand left to nearest sentence boundary or safe word boundary.
+    left_budget = max(40, max_chars // 3)
+    raw_start = max(0, match_pos - left_budget)
+    start = raw_start
+    if raw_start > 0:
+        sent_match = None
+        for m in _SENTENCE_END_RE.finditer(cleaned, raw_start, match_pos):
+            sent_match = m
+        if sent_match is not None and sent_match.end() < match_pos:
+            start = sent_match.end()
+        else:
+            ws = cleaned.find(" ", raw_start, match_pos)
+            if ws != -1:
+                start = ws + 1
+    while start < len(cleaned) and cleaned[start] == " ":
+        start += 1
+
+    # Expand right to nearest sentence end within `max_chars` (or word boundary).
+    hard_end = min(len(cleaned), start + max_chars)
+    end = hard_end
+    if hard_end < len(cleaned):
+        search_from = min(len(cleaned), max(match_pos + 20, start + int(max_chars * 0.6)))
+        sent_end = _SENTENCE_END_RE.search(cleaned, search_from, hard_end)
+        if sent_end is not None:
+            end = sent_end.end()
+        else:
+            ws_end = cleaned.rfind(" ", match_pos + 10, hard_end)
+            if ws_end > start:
+                end = ws_end
+
+    snippet = cleaned[start:end].strip(" ,;-")
+    prefix = "…" if start > 0 else ""
+    suffix = "…" if end < len(cleaned) else ""
+    return f"{prefix}{snippet}{suffix}"
 
 
 def match_spk_event_to_target(
@@ -289,17 +392,13 @@ def match_spk_event_to_target(
         return SpkMatch(status="matched", method="exact_title", score=100.0)
 
     # First two tokens consecutive (e.g. `ALBARAKA PORTFOY`, `ENERJISA ENERJI`, `KARDEMIR KARABUK`)
-    # Require at least one non-generic token so e.g. `VARLIK KIRALAMA` never matches generically.
     if len(core) >= 2:
         first_two = core[:2]
         if any(tok not in _GENERIC_SINGLE_TOKENS for tok in first_two):
             if _contains_token_seq(hay_tokens, first_two):
                 return SpkMatch(status="matched", method="exact_title", score=98.0)
 
-    # 3) Exact standalone distinctive brand token (e.g. `ENERJISA`, `TUPRAS`, `ASELSAN`).
-    #    - Word-boundary matching prevents `ALKIM` -> `ALKIMA` and `HRKET` -> `HAREKETLERI`.
-    #    - Kept strictly as `review_candidate` (never auto-`matched`) so e.g. `KARDEMIR`
-    #      (could be `KARCL` vs `KRDMD`) is never blindly attached to the wrong issuer.
+    # 3) Exact standalone distinctive brand token kept strictly as `review_candidate`.
     if not target.is_fund:
         distinctive = [
             tok for tok in core if tok not in _GENERIC_SINGLE_TOKENS and len(tok) >= 6
@@ -317,7 +416,6 @@ def match_spk_event_to_target(
             best_score = 0.0
             for i in range(len(hay_tokens) - anchor_len + 1):
                 window_tokens = hay_tokens[i : i + anchor_len]
-                # Require matching first letter to avoid unrelated short-window collisions.
                 if window_tokens[0][0] != core[0][0]:
                     continue
                 candidate = " ".join(window_tokens)
@@ -334,6 +432,146 @@ def match_spk_event_to_target(
                 )
 
     return None
+
+
+def _days_between(earlier_iso: str, later_iso: str) -> int:
+    try:
+        return (date.fromisoformat(later_iso[:10]) - date.fromisoformat(earlier_iso[:10])).days
+    except ValueError:
+        return 0
+
+
+def _portfolio_context_note(
+    *,
+    event_date: str,
+    target: ChainTarget,
+    fund_code: str,
+    event_text: str,
+    snapshot_history: list[tuple[str, float | None]],
+) -> tuple[str | None, str | None]:
+    """Return `(scope_label, factual_context_note)` tying an SPK/KAP event to fund ownership."""
+    if target.is_fund:
+        norm = normalize_tr_text(event_text)
+        mentions_exact_fund = (
+            target.ticker.upper() in norm.split()
+            or "KATILIM HISSE SENEDI FONU" in norm
+        )
+        if not mentions_exact_fund:
+            raw_words = [w for w in target.name.split() if w.strip()][:2]
+            lowered = [
+                w.replace("Ö", "ö")
+                .replace("Ü", "ü")
+                .replace("Ş", "ş")
+                .replace("Ç", "ç")
+                .replace("Ğ", "ğ")
+                .replace("İ", "i")
+                .replace("I", "ı")
+                .lower()
+                .capitalize()
+                for w in raw_words
+            ]
+            mgr_name = " ".join(lowered)
+            return (
+                f"Yönetim Şirketi ({mgr_name or target.ticker})",
+                f"Doğrudan {fund_code} fonu değil; yönetim şirketinin başka bir fon/işlemi.",
+            )
+        return None, None
+
+    if not snapshot_history:
+        return None, None
+
+    # Find last snapshot <= event_date and detect exit / residual zeroing before the event.
+    last_exit_date: str | None = None
+    last_exit_prev_w: float | None = None
+    first_enter_date: str | None = None
+    first_enter_w: float | None = None
+    prev_w: float | None = None
+    active_at_event: tuple[str, float] | None = None
+
+    for snap_date, weight in snapshot_history:
+        effective_w = weight if (weight is not None and weight > 0.005) else None
+        if snap_date <= event_date:
+            if prev_w is not None and effective_w is None:
+                last_exit_date = snap_date
+                last_exit_prev_w = prev_w
+            if effective_w is not None:
+                active_at_event = (snap_date, effective_w)
+                last_exit_date = None
+                last_exit_prev_w = None
+        else:
+            if prev_w is None and effective_w is not None and first_enter_date is None:
+                first_enter_date = snap_date
+                first_enter_w = effective_w
+        prev_w = effective_w
+
+    if last_exit_date is not None:
+        days = _days_between(last_exit_date, event_date)
+        prev_txt = f"önceki %{last_exit_prev_w:.2f}" if last_exit_prev_w is not None else "çıkış"
+        return (
+            None,
+            f"{fund_code} bu hisseden {last_exit_date} raporunda çıkmıştı ({prev_txt}) · "
+            f"karar {days} gün sonra yayımlandı",
+        )
+    if active_at_event is not None:
+        snap_d, w = active_at_event
+        return (
+            None,
+            f"Olay tarihinde {fund_code} portföyündeydi (%{w:.2f} · {snap_d} raporu)",
+        )
+    if first_enter_date is not None and first_enter_w is not None:
+        days = _days_between(event_date, first_enter_date)
+        return (
+            None,
+            f"{fund_code} bu hisseyi olaydan {days} gün sonraki {first_enter_date} raporunda "
+            f"portföye ekledi (%{first_enter_w:.2f})",
+        )
+    return None, None
+
+
+def collapse_repeated_disclosures(nodes: tuple[ChainNode, ...]) -> tuple[ChainNode, ...]:
+    """Collapse consecutive routine KAP ÖDA items sharing the same topic."""
+    result: list[ChainNode] = []
+    grouped_oda: dict[str, list[ChainNode]] = {}
+
+    for node in nodes:
+        if node.node_type != "kap_oda":
+            result.append(node)
+            continue
+        # Strip ticker prefix (`MAVI · `) and leading date (`22.12.2026 Tarihli `) to group repeats.
+        body = node.title.split("·", 1)[1].strip() if "·" in node.title else node.title
+        topic = _LEADING_DATE_RE.sub("", body).strip(" .")
+        key = normalize_tr_text(topic)
+        grouped_oda.setdefault(key, []).append(node)
+
+    for items in grouped_oda.values():
+        items.sort(key=lambda n: n.date)
+        if len(items) == 1:
+            result.append(items[0])
+            continue
+        latest = items[-1]
+        earliest = items[0]
+        body = latest.title.split("·", 1)[1].strip() if "·" in latest.title else latest.title
+        topic = _LEADING_DATE_RE.sub("", body).strip(" .")
+        span = (
+            f"{earliest.date} → {latest.date}"
+            if earliest.date != latest.date
+            else latest.date
+        )
+        result.append(
+            ChainNode(
+                node_type="kap_oda",
+                date=latest.date,
+                published_at=latest.published_at,
+                title=f"{len(items)}x {topic} ({span})",
+                summary=latest.summary,
+                ref_id=latest.ref_id,
+                snippet=latest.snippet,
+                repeat_count=len(items),
+            )
+        )
+
+    result.sort(key=lambda n: (n.date, _NODE_ORDER[n.node_type], n.title))
+    return tuple(result)
 
 
 def _in_window(
@@ -361,34 +599,40 @@ def build_event_chains(
     latest_holdings: dict[str, float],
     disclosures: list[RawEventInput],
     spk_events: list[RawEventInput],
+    holding_history: dict[str, list[tuple[str, float | None]]] | None = None,
     window_start: str | None = None,
     window_end: str | None = None,
     as_of: str | None = None,
     auto_threshold: float = 88.0,
     review_threshold: float = 78.0,
 ) -> tuple[list[EntityEventChain], dict[str, CitationSource]]:
-    """Build chronological `PDR <-> KAP ODA <-> SPK` chains with short citation tags."""
+    """Build chronological `PDR <-> KAP ODA <-> SPK` chains with per-event citations."""
     sources: dict[str, CitationSource] = {}
-    url_to_ref: dict[str, str] = {}
+    event_key_to_ref: dict[tuple[str, str], str] = {}
     counters = {"KAP": 0, "SPK": 0}
+    history_map = holding_history or {}
 
     def _register_source(prefix: str, ev: RawEventInput) -> str:
-        existing = url_to_ref.get(ev.source_url)
+        # Key by (prefix, event_id) so distinct items from the same SPK PDF keep their own excerpt.
+        key = (prefix, ev.event_id)
+        existing = event_key_to_ref.get(key)
         if existing is not None:
             return existing
         counters[prefix] += 1
         ref_id = f"{prefix}-{counters[prefix]:03d}"
-        url_to_ref[ev.source_url] = ref_id
+        event_key_to_ref[key] = ref_id
         sources[ref_id] = CitationSource(
             ref_id=ref_id,
             source_url=ev.source_url,
             published_at=ev.published_at,
             fetched_at=ev.fetched_at,
             raw_excerpt=ev.raw_excerpt,
+            event_title=ev.title,
         )
         return ref_id
 
     nodes_by_entity: dict[str, list[ChainNode]] = {fund_target.entity_id: []}
+    scope_by_entity: dict[str, str] = {}
     for comp in companies:
         nodes_by_entity[comp.entity_id] = []
 
@@ -454,7 +698,7 @@ def build_event_chains(
             )
         )
 
-    # 3) Smart-matched SPK bulletin / regulatory items
+    # 3) Smart-matched SPK bulletin / regulatory items with safe snippet + ownership context
     all_targets = [fund_target, *companies]
     filtered_spk = [
         ev
@@ -474,6 +718,17 @@ def build_event_chains(
                 continue
             ref_id = _register_source("SPK", ev)
             node_type = "spk_matched" if match.status == "matched" else "spk_review"
+            snippet_source = ev.raw_excerpt or ev.summary or ev.title
+            snippet = extract_context_snippet(snippet_source, target, max_chars=260)
+            scope_label, context_note = _portfolio_context_note(
+                event_date=ev.effective_date or ev.published_at,
+                target=target,
+                fund_code=fund_target.ticker,
+                event_text=blob,
+                snapshot_history=history_map.get(target.entity_id, []),
+            )
+            if scope_label and target.is_fund:
+                scope_by_entity[target.entity_id] = scope_label
             nodes_by_entity[target.entity_id].append(
                 ChainNode(
                     node_type=node_type,
@@ -482,6 +737,10 @@ def build_event_chains(
                     title=ev.title,
                     summary=ev.summary,
                     ref_id=ref_id,
+                    snippet=snippet,
+                    portfolio_context=context_note,
+                    scope_label=scope_label,
+                    is_sanction=_is_sanction_item(ev.title, snippet),
                     match_method=match.method,
                     match_score=match.score,
                 )
@@ -489,14 +748,14 @@ def build_event_chains(
 
     chains: list[EntityEventChain] = []
     for target in all_targets:
-        nodes = sorted(
+        raw_nodes = sorted(
             nodes_by_entity.get(target.entity_id, []),
             key=lambda n: (n.date, _NODE_ORDER[n.node_type], n.title),
         )
-        pdr_cnt = sum(1 for n in nodes if n.node_type.startswith("pdr_"))
-        oda_cnt = sum(1 for n in nodes if n.node_type == "kap_oda")
-        spk_ok = sum(1 for n in nodes if n.node_type == "spk_matched")
-        spk_rev = sum(1 for n in nodes if n.node_type == "spk_review")
+        pdr_cnt = sum(1 for n in raw_nodes if n.node_type.startswith("pdr_"))
+        oda_cnt = sum(1 for n in raw_nodes if n.node_type == "kap_oda")
+        spk_ok = sum(1 for n in raw_nodes if n.node_type == "spk_matched")
+        spk_rev = sum(1 for n in raw_nodes if n.node_type == "spk_review")
         chains.append(
             EntityEventChain(
                 entity_id=target.entity_id,
@@ -504,21 +763,23 @@ def build_event_chains(
                 name=target.name,
                 is_fund=target.is_fund,
                 latest_weight_pct=latest_holdings.get(target.entity_id),
-                nodes=tuple(nodes),
+                nodes=tuple(raw_nodes),
                 pdr_changes_count=pdr_cnt,
                 disclosure_count=oda_cnt,
                 spk_matched_count=spk_ok,
                 spk_review_count=spk_rev,
+                scope_label=scope_by_entity.get(target.entity_id),
             )
         )
 
-    # Order: fund first, then holdings with SPK matches / PDR turnover / larger weights.
+    # Order: sanction-related exit chains first, then fund/PYŞ, then SPK hits & larger weights.
     chains.sort(
         key=lambda c: (
             0 if c.is_fund else 1,
+            -sum(1 for n in c.nodes if n.node_type == "spk_matched" and n.is_sanction),
             -c.spk_matched_count,
-            -c.disclosure_count,
             -(c.latest_weight_pct or 0.0),
+            -c.disclosure_count,
             c.ticker,
         )
     )

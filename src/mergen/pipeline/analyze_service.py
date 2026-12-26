@@ -67,6 +67,7 @@ class AnalyzeReport:
     monthly_diffs: tuple[SnapshotDiff, ...]
     event_chains: tuple[EntityEventChain, ...]
     sources: dict[str, CitationSource] = field(default_factory=dict)
+    highlights: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
     metrics_saved: int = 0
 
@@ -610,6 +611,18 @@ def run_analyze(
             isin=fund_isin,
             is_fund=True,
         )
+        # Build complete per-company holding weight history across all snapshots <= as_of
+        # so SPK items can state clearly whether RBH held, exited, or later added the stock.
+        holding_history: dict[str, list[tuple[str, float | None]]] = {}
+        for eid in company_meta:
+            holding_history[eid] = [
+                (
+                    d,
+                    by_date[d][eid].weight_pct if eid in by_date[d] else None,
+                )
+                for d in all_snap_dates
+            ]
+
         chains, sources = build_event_chains(
             fund_target=fund_target,
             companies=list(company_meta.values()),
@@ -617,11 +630,19 @@ def run_analyze(
             latest_holdings=latest_holdings,
             disclosures=disclosures,
             spk_events=spk_events,
+            holding_history=holding_history,
             window_start=resolved_window.start_iso,
             window_end=resolved_window.end_iso,
             as_of=resolved_window.as_of_iso,
             auto_threshold=float(cfg["auto_merge_threshold"]),
             review_threshold=float(cfg["review_threshold"]),
+        )
+        highlights = _build_highlights(
+            fund_code=fund_code,
+            metrics=metrics,
+            overall_diff=overall_diff,
+            monthly_diffs=monthly_diffs,
+            chains=chains,
         )
     finally:
         ro.close()
@@ -638,6 +659,7 @@ def run_analyze(
         monthly_diffs=tuple(monthly_diffs),
         event_chains=tuple(chains),
         sources=sources,
+        highlights=tuple(highlights),
         warnings=tuple(warnings),
         metrics_saved=0,
     )
@@ -645,6 +667,109 @@ def run_analyze(
         saved = _persist_derived_metrics(paths, report)
         report = AnalyzeReport(**{**report.__dict__, "metrics_saved": saved})
     return report
+
+
+def _fmt_short_tl(val: float) -> str:
+    abs_val = abs(val)
+    sign = "+" if val > 0 else ("-" if val < 0 else "")
+    if abs_val >= 1_000_000_000:
+        return f"{sign}{abs_val / 1_000_000_000:.2f} Mr TL"
+    if abs_val >= 1_000_000:
+        return f"{sign}{abs_val / 1_000_000:.1f}M TL"
+    return f"{sign}{abs_val:,.0f} TL"
+
+
+def _build_highlights(
+    *,
+    fund_code: str,
+    metrics: FundMetricsReport,
+    overall_diff: SnapshotDiff | None,
+    monthly_diffs: list[SnapshotDiff],
+    chains: list[EntityEventChain],
+) -> list[str]:
+    """Build deterministic, strictly neutral Turkish bullet highlights (no LLM/advice)."""
+    bullets: list[str] = []
+
+    # 1) Return vs primary benchmark
+    primary_bm = next(
+        (
+            b
+            for b in metrics.benchmarks
+            if b.price_adjustment == "total_return" and b.status == "ok"
+        ),
+        None,
+    )
+    if metrics.nav.pct_change is not None:
+        if primary_bm is not None and primary_bm.index_return_pct is not None:
+            diff_word = "daha yüksek" if (primary_bm.spread_pts or 0) >= 0 else "daha düşük"
+            corr_txt = (
+                f" (ertesi gün uyumu {primary_bm.corr_lag1:.3f})"
+                if primary_bm.corr_lag1 is not None
+                else ""
+            )
+            bullets.append(
+                f"Birim pay fiyatı %{metrics.nav.pct_change:+.2f} değişti; "
+                f"BIST 100 Getiri (%{primary_bm.index_return_pct:+.2f}) karşısında "
+                f"{abs(primary_bm.spread_pts or 0):.2f} puan {diff_word} kaldı{corr_txt}."
+            )
+        else:
+            bullets.append(f"Birim pay fiyatı dönemde %{metrics.nav.pct_change:+.2f} değişti.")
+
+    # 2) Fund size vs net cash flow
+    if metrics.aum.pct_change is not None and metrics.net_flow.status == "ok":
+        inv_txt = (
+            f" · yatırımcı sayısı %{metrics.investors.pct_change:+.2f}"
+            if metrics.investors.pct_change is not None
+            else ""
+        )
+        bullets.append(
+            f"Fon büyüklüğü %{metrics.aum.pct_change:+.2f} değişti; "
+            f"fiyat etkisinden arındırılmış tahmini net para akışı "
+            f"{_fmt_short_tl(metrics.net_flow.total_flow_try or 0.0)}{inv_txt}."
+        )
+
+    # 3) Portfolio stability & concentration
+    if overall_diff is not None and monthly_diffs:
+        turns = [d.turnover_pct for d in monthly_diffs]
+        label = (
+            "dağınık"
+            if overall_diff.hhi_curr < 0.10
+            else ("orta" if overall_diff.hhi_curr < 0.20 else "yoğun")
+        )
+        bullets.append(
+            f"En büyük 5 hisse portföyün %{overall_diff.top5_weight_pct:.1f} oranını oluşturuyor "
+            f"(yoğunlaşma {overall_diff.hhi_curr:.3f} · {label}; "
+            f"aylık değişim %{min(turns):.1f}–%{max(turns):.1f})."
+        )
+
+    # 4) Notable exit -> SPK sanction sequence (strictly factual dates, no causation claimed)
+    seq_items: list[str] = []
+    for ch in chains:
+        if ch.is_fund:
+            continue
+        sanction_nodes = [n for n in ch.nodes if n.node_type == "spk_matched" and n.is_sanction]
+        if not sanction_nodes:
+            continue
+        first_ctx = next((n.portfolio_context for n in sanction_nodes if n.portfolio_context), None)
+        if first_ctx and "çıkmıştı" in first_ctx:
+            seq_items.append(f"{ch.ticker}: {first_ctx}")
+    if seq_items:
+        bullets.append(
+            "Tarih sırasıyla dikkat çeken çıkış → SPK yaptırım/tedbir kayıtları: "
+            + " | ".join(seq_items[:4])
+            + " (yalnızca tarih sırasıdır, neden-sonuç yorumu değildir)."
+        )
+
+    # 5) Asset manager note if fund-level match refers to PYŞ
+    for ch in chains:
+        if ch.is_fund and ch.scope_label:
+            bullets.append(
+                f"{fund_code} altındaki SPK maddesi doğrudan bu fonu değil, "
+                f"{ch.scope_label} kapsamındaki diğer fon/işlemleri ilgilendirebilir."
+            )
+            break
+
+    return bullets
 
 
 def report_to_dict(report: AnalyzeReport) -> dict[str, Any]:
