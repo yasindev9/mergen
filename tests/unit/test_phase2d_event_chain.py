@@ -10,6 +10,7 @@ from mergen.analysis import (
     RawEventInput,
     build_event_chains,
     collapse_repeated_disclosures,
+    compact_chain_nodes,
     diff_all_snapshots,
     extract_context_snippet,
     match_spk_event_to_target,
@@ -236,4 +237,74 @@ def test_per_event_spk_sources_safe_snippet_context_and_collapse() -> None:
     collapsed = collapse_repeated_disclosures(repeated)
     assert len(collapsed) == 1
     assert collapsed[0].title == "3x Geri Alım (2026-12-22 → 2026-12-25)"
+
+
+def test_pre_first_snapshot_sentence_abbrs_table_and_bulletin_grouping() -> None:
+    fund = ChainTarget("f_tst", "TST", "ÖRNEK KATILIM FONU", is_fund=True)
+    bimas = ChainTarget("c_bim", "BIMAS", "BİM BİRLEŞİK MAĞAZALAR A.Ş.")
+
+    # Event before earliest PDR snapshot must NOT claim the fund "added" the stock.
+    early_spk = RawEventInput(
+        event_id="s_early",
+        entity_id=None,
+        event_type="bulletin_item",
+        effective_date="2026-05-07",
+        published_at="2026-05-07",
+        fetched_at="2026-12-26",
+        title="SPK 2026/29 · A.2 Halka Açık Ortaklıkların Pay İhraçları",
+        summary="BİM",
+        source_url="https://spk.example/29",
+        raw_excerpt=(
+            "2. Halka Açık Ortaklıkların Pay İhraçları Mevcut Sermaye Satış Türü "
+            "Önceki Satır 123.456 BİM Birleşik Mağazalar A.Ş. 600.000.000 1.200.000.000"
+        ),
+    )
+    chains, _ = build_event_chains(
+        fund_target=fund,
+        companies=[bimas],
+        snapshot_diffs=[],
+        latest_holdings={"c_bim": 8.31},
+        disclosures=[],
+        spk_events=[early_spk],
+        holding_history={"c_bim": [("2026-05-31", 8.31)]},
+    )
+    b_node = next(c for c in chains if c.ticker == "BIMAS").nodes[0]
+    assert b_node.portfolio_context is not None
+    assert "İlk rapor (2026-05-31) öncesi durum bilinmiyor" in b_node.portfolio_context
+    assert "ekledi" not in b_node.portfolio_context
+    # Table-row snippet starts at company name without dragging previous row garbage in.
+    assert b_node.snippet is not None
+    assert b_node.snippet.startswith("BİM Birleşik")
+    assert "123.456" not in b_node.snippet
+    assert "[PDF tablosu" in b_node.snippet
+
+    # Real Turkish sentence boundaries must not split on `II-22.1`, `A.Ş.`, or `500.000.000`.
+    mavi = ChainTarget("c_mavi", "MAVI", "MAVİ GİYİM SANAYİ VE TİCARET A.Ş.")
+    prose = (
+        "2. Mavi Giyim Sanayi ve Ticaret A.Ş. tarafından 500.000.000 TL tutarındaki "
+        "işlem için Kurulumuzun II-22.1 sayılı Tebliği kapsamında izin verilmiştir. "
+        "Sonraki başka bir cümle."
+    )
+    snip = extract_context_snippet(prose, mavi, max_chars=220)
+    assert "II-22.1" in snip and "izin verilmiştir." in snip
+    assert "A.Ş." in snip
+
+    # Same-bulletin multi-item SPK nodes collapse into one line with all refs preserved.
+    g_nodes = (
+        ChainNode(
+            "spk_matched", "2026-09-16", "2026-09-16",
+            "SPK 2026/59 · B.1 Suç Duyuruları", "", ref_id="SPK-01",
+            snippet="kısa", portfolio_context="çıkış", is_sanction=True,
+        ),
+        ChainNode(
+            "spk_matched", "2026-09-16", "2026-09-16",
+            "SPK 2026/59 · B.2 Tedbirler", "", ref_id="SPK-02",
+            snippet="daha uzun ve tam cümle.", portfolio_context="çıkış", is_sanction=True,
+        ),
+    )
+    compacted = compact_chain_nodes(g_nodes)
+    assert len(compacted) == 1
+    assert compacted[0].ref_ids == ("SPK-01", "SPK-02")
+    assert "B.1 Suç Duyuruları" in compacted[0].title and "B.2 Tedbirler" in compacted[0].title
+    assert compacted[0].snippet == "daha uzun ve tam cümle."
 

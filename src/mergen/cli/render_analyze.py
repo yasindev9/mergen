@@ -10,7 +10,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.tree import Tree
 
-from mergen.analysis import collapse_repeated_disclosures
+from mergen.analysis import compact_chain_nodes
 from mergen.analysis.portfolio_diff import HoldingChange
 from mergen.i18n import t
 from mergen.pipeline.analyze_service import AnalyzeReport, report_to_dict
@@ -402,8 +402,13 @@ def render_rich(
             branch = tree.add(
                 f"[bold]{escape(ch.ticker)}[/bold] {escape(heading_name)}{weight_tag}{stats_tag}"
             )
+            if ch.is_fund and ch.scope_label:
+                branch.add(
+                    f"[dim]↳ Doğrudan {escape(ch.ticker)} fonu değil; "
+                    "yönetim şirketinin başka bir fon/işlemi.[/dim]"
+                )
 
-            collapsed = collapse_repeated_disclosures(ch.nodes)
+            collapsed = compact_chain_nodes(ch.nodes)
             oda_nodes = [n for n in collapsed if n.node_type == "kap_oda"]
             rev_nodes = [n for n in collapsed if n.node_type == "spk_review"]
             keep_oda = set(id(n) for n in oda_nodes[-max_oda_per_entity:])
@@ -413,14 +418,17 @@ def render_rich(
             if hidden_oda > 0:
                 branch.add(f"[dim]... {hidden_oda} önceki bildirim grubu daha[/dim]")
 
+            last_ctx: str | None = None
             for n in collapsed:
                 if n.node_type == "kap_oda" and id(n) not in keep_oda:
                     continue
                 if n.node_type == "spk_review" and id(n) not in keep_rev:
                     continue
-                ref_tag = f" [dim][{escape(n.ref_id)}][/dim]" if n.ref_id else ""
-                if n.ref_id and n.ref_id in report.sources:
-                    shown_refs.add(n.ref_id)
+                all_refs = n.ref_ids or ((n.ref_id,) if n.ref_id else ())
+                ref_tag = f" [dim][{escape(', '.join(all_refs))}][/dim]" if all_refs else ""
+                for r in all_refs:
+                    if r in report.sources:
+                        shown_refs.add(r)
                 if n.node_type == "pdr_entered":
                     badge = "[green]+ Girdi[/green]"
                 elif n.node_type == "pdr_exited":
@@ -436,10 +444,19 @@ def render_rich(
                 else:
                     badge = "[dim]? SPK aday[/dim]"
 
-                item_node = branch.add(f"{n.date}  {badge}  {escape(n.title[:96])}{ref_tag}")
+                title_limit = 160 if n.repeat_count > 1 else 96
+                item_node = branch.add(
+                    f"{n.date}  {badge}  {escape(n.title[:title_limit])}{ref_tag}"
+                )
                 if n.node_type in ("spk_matched", "spk_review"):
-                    if n.portfolio_context:
-                        item_node.add(f"[yellow]↳ {escape(n.portfolio_context)}[/yellow]")
+                    if (
+                        not (ch.is_fund and ch.scope_label)
+                        and n.portfolio_context
+                        and n.portfolio_context != last_ctx
+                    ):
+                        ctx_style = "yellow" if "çıkmıştı" in n.portfolio_context else "dim"
+                        item_node.add(f"[{ctx_style}]↳ {escape(n.portfolio_context)}[/{ctx_style}]")
+                        last_ctx = n.portfolio_context
                     if n.snippet:
                         item_node.add(f"[dim]\"{escape(n.snippet)}\"[/dim]")
         console.print(tree)
@@ -564,17 +581,29 @@ def render_markdown(
             else ""
         )
         lines.append(f"\n### {ch.ticker} · {heading_name}{w_txt}")
-        collapsed = collapse_repeated_disclosures(ch.nodes)
+        if ch.is_fund and ch.scope_label:
+            lines.append(
+                f"> Doğrudan {ch.ticker} fonu değil; yönetim şirketinin başka bir fon/işlemi."
+            )
+        collapsed = compact_chain_nodes(ch.nodes)
+        last_ctx_md: str | None = None
         for n in collapsed:
             if n.node_type == "spk_review" and not verbose:
                 continue
-            ref = f" `[{n.ref_id}]`" if n.ref_id else ""
-            if n.ref_id and n.ref_id in report.sources:
-                shown_refs.add(n.ref_id)
+            all_refs = n.ref_ids or ((n.ref_id,) if n.ref_id else ())
+            ref = f" `[{', '.join(all_refs)}]`" if all_refs else ""
+            for r in all_refs:
+                if r in report.sources:
+                    shown_refs.add(r)
             lines.append(f"- `{n.date}` **{n.title}**{ref}")
             if n.node_type in ("spk_matched", "spk_review"):
-                if n.portfolio_context:
+                if (
+                    not (ch.is_fund and ch.scope_label)
+                    and n.portfolio_context
+                    and n.portfolio_context != last_ctx_md
+                ):
                     lines.append(f"  - *Bağlam:* {n.portfolio_context}")
+                    last_ctx_md = n.portfolio_context
                 if n.snippet:
                     lines.append(f"  - *Alıntı:* \"{n.snippet}\"")
 

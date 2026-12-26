@@ -42,7 +42,18 @@ _TR_TRANS = str.maketrans(
 )
 _NON_ALNUM_RE = re.compile(r"[^A-Z0-9]+")
 _LEADING_DATE_RE = re.compile(r"^\s*\d{2}[./]\d{2}[./]\d{4}\s*(?:tarihli\s+)?", re.IGNORECASE)
-_SENTENCE_END_RE = re.compile(r"[.;!?\n]")
+_BULLETIN_TITLE_RE = re.compile(r"^(SPK\s+\d{4}/\d+)\s*·\s*(.+)$")
+_COMMON_ABBR_TAILS = frozenset({"A", "T", "II", "V", "VB", "VS", "NO", "BKZ", "BKNZ", "SK", "MD"})
+_TABLE_HEADER_MARKERS = (
+    "NOMINAL",
+    "IHRAC TAVANI",
+    "MEVCUT SERMAYE",
+    "KAYNAK KURULUS",
+    "DEVRALAN",
+    "DEVREDILEN",
+    "FONUN UNVANI",
+    "SATIS TURU",
+)
 _SANCTION_KEYWORDS = (
     "SUC DUYUR",
     "YAPTIRIM",
@@ -236,6 +247,7 @@ class ChainNode:
     weight_curr: float | None = None
     delta_pts: float | None = None
     repeat_count: int = 1
+    ref_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -283,18 +295,59 @@ def _is_sanction_item(title: str, snippet: str) -> bool:
     return any(kw in norm for kw in _SANCTION_KEYWORDS)
 
 
+def _is_sentence_boundary(text: str, pos: int) -> bool:
+    """Return True if `text[pos]` ends a real sentence (ignoring `500.`, `A.Ş.`, `II-22.`)."""
+    ch = text[pos]
+    if ch in "!?;\n":
+        return True
+    if ch != ".":
+        return False
+    # Must be followed by whitespace or end-of-string (rules out `500.000`, `II-22.1`, `A.Ş.`).
+    if pos + 1 < len(text) and not text[pos + 1].isspace():
+        return False
+    # Inspect the preceding token; ignore digits (`2.`, `500.`) and short abbreviations.
+    left = pos - 1
+    while left >= 0 and (text[left].isalnum() or text[left] in "-"):
+        left -= 1
+    prev_tok = text[left + 1 : pos].translate(_TR_TRANS).upper()
+    if not prev_tok or prev_tok[-1].isdigit():
+        return False
+    if prev_tok in _COMMON_ABBR_TAILS or (len(prev_tok) == 1 and prev_tok.isalpha()):
+        return False
+    return True
+
+
+def _find_prev_sentence_start(text: str, lo: int, hi: int) -> int | None:
+    best: int | None = None
+    for idx in range(lo, hi):
+        if _is_sentence_boundary(text, idx):
+            best = idx + 1
+    return best
+
+
+def _find_next_sentence_end(text: str, lo: int, hi: int) -> int | None:
+    for idx in range(lo, hi):
+        if _is_sentence_boundary(text, idx):
+            return idx + 1
+    return None
+
+
+def _is_flattened_table(norm_text: str) -> bool:
+    hits = sum(1 for marker in _TABLE_HEADER_MARKERS if marker in norm_text)
+    return hits >= 2
+
+
 def extract_context_snippet(
     raw_text: str,
     target: ChainTarget,
     *,
-    max_chars: int = 260,
+    max_chars: int = 340,
 ) -> str:
-    """Extract a boundary-safe snippet centered on `target` without chopping words mid-way."""
+    """Extract a boundary-safe snippet centered on `target` (prose vs flattened PDF table)."""
     cleaned = " ".join(raw_text.replace("\r", " ").replace("\n", " ").split())
     if not cleaned:
         return ""
 
-    # Locate the first appearance of ticker, first distinctive word, or company stem.
     norm_cleaned = cleaned.translate(_TR_TRANS).upper()
     probes: list[str] = []
     if target.is_fund:
@@ -303,10 +356,10 @@ def extract_context_snippet(
             probes.append(" ".join(core[:2]))
         probes.append(target.ticker.translate(_TR_TRANS).upper())
     else:
-        probes.append(f"({target.ticker.translate(_TR_TRANS).upper()})")
         core = _core_tokens(target.name)
         if len(core) >= 2:
             probes.append(" ".join(core[:2]))
+        probes.append(f"({target.ticker.translate(_TR_TRANS).upper()})")
         distinctive = [t for t in core if t not in _GENERIC_SINGLE_TOKENS and len(t) >= 5]
         if distinctive:
             probes.append(distinctive[0])
@@ -321,39 +374,53 @@ def extract_context_snippet(
             match_pos = idx
             break
 
+    is_table = _is_flattened_table(norm_cleaned)
     if match_pos == -1:
         if len(cleaned) <= max_chars:
-            return cleaned
-        # Cut cleanly at last full word boundary and mark continuation clearly.
+            return f"{cleaned} [PDF tablosu]" if is_table else cleaned
         end = cleaned.rfind(" ", 0, max_chars)
         end = end if end > max_chars // 2 else max_chars
-        return f"{cleaned[:end].rstrip(' ,;:-')}…"
+        tail = " [PDF tablosu]" if is_table else ""
+        return f"{cleaned[:end].rstrip(' ,;:-')}…{tail}"
 
-    # Expand left to nearest sentence boundary or safe word boundary.
-    left_budget = max(40, max_chars // 3)
+    if is_table:
+        # For flattened PDF tables, never expand left into neighboring rows.
+        start = match_pos
+        while start > 0 and not cleaned[start - 1].isspace():
+            start -= 1
+        table_cap = min(max_chars, 220)
+        hard_end = min(len(cleaned), start + table_cap)
+        end = hard_end
+        if hard_end < len(cleaned):
+            ws_end = cleaned.rfind(" ", match_pos + 10, hard_end)
+            if ws_end > start:
+                end = ws_end
+        snippet = cleaned[start:end].strip(" ,;-")
+        suffix = "…" if end < len(cleaned) else ""
+        return f"{snippet}{suffix} [PDF tablosu — tam satır için kaynak PDF]"
+
+    # Prose decision: start at the target's own sentence even if raw_start == 0,
+    # so an unrelated preceding sentence is never dragged into the snippet.
+    left_budget = max(80, max_chars // 2)
     raw_start = max(0, match_pos - left_budget)
     start = raw_start
-    if raw_start > 0:
-        sent_match = None
-        for m in _SENTENCE_END_RE.finditer(cleaned, raw_start, match_pos):
-            sent_match = m
-        if sent_match is not None and sent_match.end() < match_pos:
-            start = sent_match.end()
-        else:
-            ws = cleaned.find(" ", raw_start, match_pos)
-            if ws != -1:
-                start = ws + 1
+    sent_start = _find_prev_sentence_start(cleaned, raw_start, match_pos)
+    if sent_start is not None:
+        start = sent_start
+    elif raw_start > 0:
+        ws = cleaned.find(" ", raw_start, match_pos)
+        if ws != -1:
+            start = ws + 1
     while start < len(cleaned) and cleaned[start] == " ":
         start += 1
 
-    # Expand right to nearest sentence end within `max_chars` (or word boundary).
     hard_end = min(len(cleaned), start + max_chars)
     end = hard_end
     if hard_end < len(cleaned):
-        search_from = min(len(cleaned), max(match_pos + 20, start + int(max_chars * 0.6)))
-        sent_end = _SENTENCE_END_RE.search(cleaned, search_from, hard_end)
+        search_from = min(len(cleaned), max(match_pos + 20, start + int(max_chars * 0.45)))
+        sent_end = _find_next_sentence_end(cleaned, search_from, hard_end)
         if sent_end is not None:
-            end = sent_end.end()
+            end = sent_end
         else:
             ws_end = cleaned.rfind(" ", match_pos + 10, hard_end)
             if ws_end > start:
@@ -480,6 +547,21 @@ def _portfolio_context_note(
     if not snapshot_history:
         return None, None
 
+    # Never claim "added" for events occurring before our earliest PDR snapshot exists.
+    ordered_hist = sorted(snapshot_history, key=lambda pair: pair[0])
+    earliest_date, earliest_w = ordered_hist[0]
+    if event_date < earliest_date:
+        if earliest_w is not None and earliest_w > 0.005:
+            return (
+                None,
+                f"İlk rapor ({earliest_date}) öncesi durum bilinmiyor · "
+                f"o raporda %{earliest_w:.2f} ağırlıkta",
+            )
+        return (
+            None,
+            f"İlk rapor ({earliest_date}) öncesi durum bilinmiyor",
+        )
+
     # Find last snapshot <= event_date and detect exit / residual zeroing before the event.
     last_exit_date: str | None = None
     last_exit_prev_w: float | None = None
@@ -488,7 +570,7 @@ def _portfolio_context_note(
     prev_w: float | None = None
     active_at_event: tuple[str, float] | None = None
 
-    for snap_date, weight in snapshot_history:
+    for snap_date, weight in ordered_hist:
         effective_w = weight if (weight is not None and weight > 0.005) else None
         if snap_date <= event_date:
             if prev_w is not None and effective_w is None:
@@ -566,6 +648,77 @@ def collapse_repeated_disclosures(nodes: tuple[ChainNode, ...]) -> tuple[ChainNo
                 summary=latest.summary,
                 ref_id=latest.ref_id,
                 snippet=latest.snippet,
+                repeat_count=len(items),
+            )
+        )
+
+    result.sort(key=lambda n: (n.date, _NODE_ORDER[n.node_type], n.title))
+    return tuple(result)
+
+
+def compact_chain_nodes(nodes: tuple[ChainNode, ...]) -> tuple[ChainNode, ...]:
+    """Group repeated KAP ÖDA topics and multi-item hits from the same SPK bulletin."""
+    oda_compacted = collapse_repeated_disclosures(nodes)
+    result: list[ChainNode] = []
+    spk_groups: dict[tuple[str, str, str | None], list[ChainNode]] = {}
+
+    for node in oda_compacted:
+        if node.node_type != "spk_matched":
+            result.append(node)
+            continue
+        m = _BULLETIN_TITLE_RE.match(node.title)
+        if m is None:
+            result.append(node)
+            continue
+        bulletin = m.group(1)
+        spk_groups.setdefault((node.date, bulletin, node.portfolio_context), []).append(node)
+
+    for (ev_date, bulletin, ctx), items in spk_groups.items():
+        if len(items) == 1:
+            one = items[0]
+            refs = (one.ref_id,) if one.ref_id else ()
+            result.append(
+                ChainNode(
+                    **{**one.__dict__, "ref_ids": refs}
+                )
+            )
+            continue
+
+        section_parts: list[str] = []
+        ref_ids: list[str] = []
+        for item in items:
+            m = _BULLETIN_TITLE_RE.match(item.title)
+            sec = m.group(2).strip() if m else item.title
+            if len(sec) > 52:
+                sec = f"{sec[:50].rstrip()}…"
+            if sec not in section_parts:
+                section_parts.append(sec)
+            if item.ref_id and item.ref_id not in ref_ids:
+                ref_ids.append(item.ref_id)
+
+        # Prefer non-table prose snippet, otherwise keep the cleanest/longest snippet.
+        best_snippet_node = max(
+            items,
+            key=lambda n: (
+                0 if (n.snippet and "[PDF tablosu" in n.snippet) else 1,
+                len(n.snippet or ""),
+            ),
+        )
+        result.append(
+            ChainNode(
+                node_type="spk_matched",
+                date=ev_date,
+                published_at=items[0].published_at,
+                title=f"{bulletin} · " + " · ".join(section_parts),
+                summary=best_snippet_node.summary,
+                ref_id=ref_ids[0] if ref_ids else None,
+                ref_ids=tuple(ref_ids),
+                snippet=best_snippet_node.snippet,
+                portfolio_context=ctx,
+                scope_label=items[0].scope_label,
+                is_sanction=any(i.is_sanction for i in items),
+                match_method=items[0].match_method,
+                match_score=max(i.match_score or 0.0 for i in items),
                 repeat_count=len(items),
             )
         )
