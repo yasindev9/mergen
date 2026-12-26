@@ -1,0 +1,14 @@
+id: tr_tefas
+slots:
+  - fund_data
+adapter_version: "0.1.0"
+schema_version: "1.0"
+entrypoint: "mergen.adapters.tr.tefas.adapter:TefasAdapter"
+mode: api
+source_name: "TEFAS (Türkiye Elektronik Fon Alım Satım Platformu)"
+source_base_url: "https://www.tefas.gov.tr"
+rate_limit_rps: 0.5
+supports_incremental: true
+required_env_vars: []
+optional_extras: []
+license_notes: "Kamuya açık fon bilgileri; hız sınırı ve kullanım şartlarına uyulur."

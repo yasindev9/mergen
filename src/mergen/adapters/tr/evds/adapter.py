@@ -1,0 +1,194 @@
+"""TCMB EVDS3 adapter: fetches BIST 100 price and total-return daily index series."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from mergen.adapters.base import AdapterManifest, ParsedBatch
+from mergen.adapters.http import PoliteHttpClient
+from mergen.domain.errors import ConfigError, RecordValidationError
+from mergen.domain.models import (
+    Entity,
+    Evidence,
+    Observation,
+    PriceAdjustment,
+    RawRecord,
+    utc_now_iso,
+)
+
+BASE_URL = "https://evds3.tcmb.gov.tr/igmevdsms-dis"
+
+DEFAULT_SERIES: tuple[tuple[str, str, PriceAdjustment], ...] = (
+    ("TP.MK.F.BILESIK", "BİST 100 Fiyat Endeksi (XU100)", "raw"),
+    ("TP.MK.G.BILESIK", "BİST 100 Getiri Endeksi (XU100-CFNNTLTL)", "total_return"),
+)
+
+
+class EvdsAdapter:
+    """Fetches daily BIST index series from TCMB EVDS3 using user's API key."""
+
+    def __init__(
+        self,
+        manifest: AdapterManifest,
+        *,
+        api_key: str | None = None,
+        series: tuple[tuple[str, str, PriceAdjustment], ...] = DEFAULT_SERIES,
+        rate_limit_rps: float | None = None,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        self.manifest = manifest
+        self._api_key = (api_key or "").strip()
+        self._series = series
+        self._rate_limit_rps = (
+            min(manifest.rate_limit_rps, rate_limit_rps)
+            if rate_limit_rps is not None
+            else manifest.rate_limit_rps
+        )
+        self._transport = transport
+
+    @classmethod
+    def manifest_path(cls) -> Path:
+        return Path(__file__).with_name("manifest.yaml")
+
+    def _require_api_key(self) -> str:
+        if not self._api_key:
+            raise ConfigError(
+                "TCMB_EVDS_API_KEY bulunamadı. Anahtarı lokal .env dosyasına ekleyin."
+            )
+        return self._api_key
+
+    def fetch_raw(
+        self,
+        *,
+        since: date,
+        until: date,
+        fund_code: str | None = None,
+        fetched_at: str | None = None,
+    ) -> Iterator[RawRecord]:
+        del fund_code  # Market index series are shared across funds.
+        api_key = self._require_api_key()
+        ts = fetched_at or utc_now_iso()
+        start_str = since.strftime("%d-%m-%Y")
+        end_str = until.strftime("%d-%m-%Y")
+
+        with PoliteHttpClient(
+            rate_limit_rps=self._rate_limit_rps,
+            headers={"key": api_key, "Accept": "application/json"},
+            secrets=(api_key,),
+            transport=self._transport,
+        ) as client:
+            for series_code, series_name, adjustment in self._series:
+                url = (
+                    f"{BASE_URL}/series={series_code}"
+                    f"&startDate={start_str}&endDate={end_str}&type=json"
+                )
+                resp = client.get(url)
+                if "json" not in resp.headers.get("content-type", "").lower():
+                    raise RecordValidationError(
+                        f"EVDS3 beklenen JSON yanıtı döndürmedi ({series_code})."
+                    )
+                body = resp.json()
+                items = body.get("items") if isinstance(body, dict) else None
+                if not isinstance(items, list):
+                    continue
+
+                json_key = series_code.replace(".", "_")
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    raw_date = str(item.get("Tarih") or "").strip()
+                    if not raw_date:
+                        continue
+                    iso_date = datetime.strptime(raw_date, "%d-%m-%Y").strftime("%Y-%m-%d")
+                    yield RawRecord.create(
+                        adapter_id=self.manifest.id,
+                        slot="eod_market",
+                        source_record_id=f"{series_code}:{iso_date}",
+                        source_url=url,
+                        payload_format="json",
+                        payload=json.dumps(
+                            {
+                                "series_code": series_code,
+                                "series_name": series_name,
+                                "price_adjustment": adjustment,
+                                "date": iso_date,
+                                "raw_date": raw_date,
+                                "value": item.get(json_key),
+                            },
+                            ensure_ascii=False,
+                            sort_keys=True,
+                        ),
+                        effective_date=iso_date,
+                        published_at=iso_date,
+                        fetched_at=ts,
+                    )
+
+    def parse_raw(self, raw: RawRecord) -> ParsedBatch:
+        try:
+            data: dict[str, Any] = json.loads(raw.payload)
+        except json.JSONDecodeError as exc:
+            raise RecordValidationError(f"EVDS ham JSON bozuk: {exc}") from exc
+
+        series_code = str(data.get("series_code") or "").strip()
+        series_name = str(data.get("series_name") or series_code).strip()
+        iso_date = str(data.get("date") or "").strip()
+        raw_value = data.get("value")
+        adjustment_raw = str(data.get("price_adjustment") or "raw")
+
+        if not series_code or not iso_date:
+            raise RecordValidationError("EVDS kaydında series_code veya date eksik.")
+
+        # Official holidays return null or empty string — skip honestly without imputation.
+        if raw_value is None or str(raw_value).strip() == "":
+            return ParsedBatch(skipped_reason="empty_holiday_value")
+
+        try:
+            num = float(str(raw_value).replace(",", "."))
+        except ValueError as exc:
+            raise RecordValidationError(f"Geçersiz EVDS sayısal değeri: {raw_value!r}") from exc
+
+        if adjustment_raw not in ("raw", "split_adjusted", "total_return", "not_applicable"):
+            raise RecordValidationError(f"Geçersiz price_adjustment değeri: {adjustment_raw!r}")
+        adjustment: PriceAdjustment = adjustment_raw  # type: ignore[assignment]
+
+        entity = Entity.create(
+            entity_type="index",
+            canonical_name=series_name,
+            primary_code=series_code,
+            created_from_raw_id=raw.id,
+            created_at=raw.fetched_at,
+        )
+        published_at = raw.published_at or iso_date
+        obs = Observation.create(
+            subject_type="entity",
+            subject_id=entity.id,
+            metric_name="index_close",
+            value_num=num,
+            unit="index_points",
+            currency="TRY",
+            price_adjustment=adjustment,
+            effective_date=iso_date,
+            published_at=published_at,
+            fetched_at=raw.fetched_at,
+            raw_record_id=raw.id,
+            source_record_id=raw.source_record_id,
+        )
+        evidence = Evidence.create(
+            adapter_id=raw.adapter_id,
+            source_url=raw.source_url,
+            published_at=published_at,
+            fetched_at=raw.fetched_at,
+            raw_excerpt=f"{series_code} {iso_date} close={num} ({adjustment})",
+        )
+        return ParsedBatch(
+            entities=[entity],
+            observations=[obs],
+            evidence=[evidence],
+            evidence_links=[("observation", obs.id, evidence.id)],
+        )

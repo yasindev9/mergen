@@ -1,0 +1,15 @@
+id: tr_evds
+slots:
+  - eod_market
+adapter_version: "0.1.0"
+schema_version: "1.0"
+entrypoint: "mergen.adapters.tr.evds.adapter:EvdsAdapter"
+mode: api
+source_name: "TCMB EVDS3 (Elektronik Veri Dağıtım Sistemi)"
+source_base_url: "https://evds3.tcmb.gov.tr/igmevdsms-dis"
+rate_limit_rps: 1.0
+supports_incremental: true
+required_env_vars:
+  - TCMB_EVDS_API_KEY
+optional_extras: []
+license_notes: "Ücretsiz kullanıcı API anahtarı gerektirir; değer .env dosyasında tutulur."

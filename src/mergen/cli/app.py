@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from pathlib import Path
 from typing import Annotated
 
@@ -13,6 +14,7 @@ from rich.table import Table
 from mergen import __version__
 from mergen.config import resolve_workspace_path
 from mergen.domain.errors import EngineError
+from mergen.pipeline import parse_since_arg, run_parse, run_sync
 from mergen.storage import init_database
 
 app = typer.Typer(
@@ -48,14 +50,14 @@ def _render_help() -> None:
             "Bu özet ve komut rehberini gösterir",
         ),
         (
-            "mergen sync 2026/06 --fund RBH",
-            "[dim]Adım 1B–1D[/dim]",
-            "Ham veriyi raw_records katmanına indirir",
+            "mergen sync [2026/06] [--fund RBH]",
+            "[green]1B Hazır[/green]",
+            "Ham veriyi raw_records katmanına indirir (TEFAS + EVDS3)",
         ),
         (
             "mergen parse [--reparse]",
-            "[dim]Adım 1B–1D[/dim]",
-            "İnternetsiz olarak ham veriyi düğüm ve bağlara işler",
+            "[green]1B Hazır[/green]",
+            "İnternetsiz olarak ham veriyi düğüm ve ölçümlere işler",
         ),
         (
             "mergen analyze RBH [6m]",
@@ -122,3 +124,127 @@ def init_command(
             border_style="green",
         )
     )
+
+
+@app.command("sync")
+def sync_command(
+    since: Annotated[
+        str | None,
+        typer.Argument(help="Başlangıç dönemi (ör. 2026/06 veya 2026-06-01)."),
+    ] = None,
+    until: Annotated[
+        str | None,
+        typer.Option("--until", help="Bitiş tarihi (YYYY-MM-DD)."),
+    ] = None,
+    fund: Annotated[
+        str | None,
+        typer.Option("--fund", help="Hedef fon kodu (varsayılan: config.toml)."),
+    ] = None,
+    adapter: Annotated[
+        list[str] | None,
+        typer.Option("--adapter", help="Yalnızca belirtilen adaptörleri çalıştır."),
+    ] = None,
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Veritabanına yazmadan planı gösterir."),
+    ] = False,
+    workspace: Annotated[
+        Path | None,
+        typer.Option("--workspace", help="Özel çalışma alanı klasörü yolu."),
+    ] = None,
+) -> None:
+    """Etkin adaptörlerden ham veriyi `raw_records` katmanına indirir."""
+    try:
+        paths = resolve_workspace_path(workspace)
+        parsed_since = parse_since_arg(since) if since else None
+        parsed_until = date.fromisoformat(until) if until else None
+        with console.status("[cyan]Ham veriler indiriliyor...[/cyan]"):
+            summary = run_sync(
+                paths,
+                since=parsed_since,
+                until=parsed_until,
+                fund_code=fund,
+                adapter_ids=adapter,
+                dry_run=dry_run,
+            )
+    except (EngineError, ValueError) as exc:
+        code = exc.code if isinstance(exc, EngineError) else "config_error"
+        msg = exc.message if isinstance(exc, EngineError) else str(exc)
+        console.print(f"[red]Hata ({code}):[/red] {msg}")
+        raise typer.Exit(code=1) from exc
+
+    mode_label = " (dry-run — yazma yapılmadı)" if summary.dry_run else ""
+    table = Table(
+        title=(
+            f"mergen sync · {summary.fund_code} · "
+            f"{summary.since.isoformat()} → {summary.until.isoformat()}{mode_label}"
+        )
+    )
+    table.add_column("Adaptör", style="cyan")
+    table.add_column("Durum")
+    table.add_column("Çekilen", justify="right")
+    table.add_column("Yeni", justify="right")
+    table.add_column("Mükerrer", justify="right")
+    table.add_column("Son Tarih / Not")
+
+    for res in summary.results:
+        if res.status == "ok":
+            status_cell = "[green]ok[/green]"
+            note = res.last_record_date or "-"
+        elif res.status == "dry_run":
+            status_cell = "[yellow]dry_run[/yellow]"
+            note = f"{res.chunks} istek parçası"
+        else:
+            status_cell = "[red]degraded[/red]"
+            note = f"{res.error_code}: {res.error_message}"
+        table.add_row(
+            res.adapter_id,
+            status_cell,
+            str(res.fetched),
+            str(res.inserted),
+            str(res.duplicates),
+            note,
+        )
+    console.print(table)
+    if summary.overall_status == "degraded":
+        raise typer.Exit(code=2)
+
+
+@app.command("parse")
+def parse_command(
+    adapter: Annotated[
+        list[str] | None,
+        typer.Option("--adapter", help="Yalnızca belirtilen adaptör kayıtlarını işle."),
+    ] = None,
+    reparse: Annotated[
+        bool,
+        typer.Option("--reparse", help="Tüm ham kayıtları baştan yeniden işler."),
+    ] = False,
+    workspace: Annotated[
+        Path | None,
+        typer.Option("--workspace", help="Özel çalışma alanı klasörü yolu."),
+    ] = None,
+) -> None:
+    """İnternete çıkmadan `raw_records` kayıtlarını işlenmiş tablolara dönüştürür."""
+    try:
+        paths = resolve_workspace_path(workspace)
+        with console.status("[cyan]Ham kayıtlar yerel olarak işleniyor...[/cyan]"):
+            summary = run_parse(paths, adapter_ids=adapter, reparse=reparse)
+    except EngineError as exc:
+        console.print(f"[red]Hata ({exc.code}):[/red] {exc.message}")
+        raise typer.Exit(code=1) from exc
+
+    console.print(
+        Panel.fit(
+            f"Değerlendirilen : {summary.total_considered}\n"
+            f"İşlenen (parsed): [green]{summary.parsed}[/green]\n"
+            f"Atlanan (skip)  : [yellow]{summary.skipped}[/yellow]\n"
+            f"Reddedilen      : [red]{summary.rejected}[/red]\n"
+            f"Yeni gözlem     : {summary.observations_inserted}\n"
+            f"Kanıt bağı      : {summary.evidence_linked}",
+            title="mergen parse",
+            border_style="green" if summary.rejected == 0 else "yellow",
+        )
+    )
+    if summary.rejected > 0 and summary.parsed == 0:
+        raise typer.Exit(code=2)

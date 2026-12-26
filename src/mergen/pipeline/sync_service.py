@@ -1,0 +1,257 @@
+"""Sync orchestration: downloads unmodified records into `raw_records` only."""
+
+from __future__ import annotations
+
+import json
+import os
+import tomllib
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from mergen.adapters.base import chunk_date_ranges
+from mergen.adapters.registry import load_enabled_adapters
+from mergen.config import WorkspacePaths, load_env_file
+from mergen.domain.errors import ConfigError, EngineError
+from mergen.domain.ids import deterministic_id
+from mergen.domain.models import RunStatus, SyncRun, SyncState, utc_now_iso
+from mergen.storage import (
+    RawRecordRepository,
+    SyncStateRepository,
+    init_database,
+    open_write_connection,
+)
+
+
+@dataclass
+class AdapterSyncResult:
+    adapter_id: str
+    status: str  # ok | degraded | dry_run
+    fetched: int = 0
+    inserted: int = 0
+    duplicates: int = 0
+    last_record_date: str | None = None
+    chunks: int = 1
+    error_code: str | None = None
+    error_message: str | None = None
+
+
+@dataclass
+class SyncSummary:
+    run_id: str | None
+    since: date
+    until: date
+    fund_code: str
+    dry_run: bool
+    results: list[AdapterSyncResult] = field(default_factory=list)
+
+    @property
+    def overall_status(self) -> str:
+        if self.dry_run:
+            return "dry_run"
+        if any(r.status == "degraded" for r in self.results):
+            return "degraded"
+        return "ok"
+
+
+def parse_since_arg(raw_value: str) -> date:
+    """Parse `YYYY/MM`, `YYYY-MM`, or `YYYY-MM-DD` into a `date`."""
+    cleaned = raw_value.strip()
+    for fmt in ("%Y/%m/%d", "%Y-%m-%d", "%Y/%m", "%Y-%m"):
+        try:
+            dt = datetime.strptime(cleaned, fmt)
+            return date(dt.year, dt.month, dt.day if "%d" in fmt else 1)
+        except ValueError:
+            continue
+    raise ConfigError(
+        f"Geçersiz başlangıç tarihi: {raw_value!r} (örnek: 2026/06 veya 2026-06-01)"
+    )
+
+
+def _load_workspace_config(config_path: Path) -> dict[str, Any]:
+    if not config_path.exists():
+        raise ConfigError(f"config.toml bulunamadı: {config_path}. Önce `mergen init` çalıştırın.")
+    return tomllib.loads(config_path.read_text(encoding="utf-8"))
+
+
+def _merged_env(env_path: Path | None) -> dict[str, str]:
+    merged = load_env_file(env_path)
+    # OS environment variables take precedence over local .env file
+    for key in ("TCMB_EVDS_API_KEY",):
+        if os.environ.get(key):
+            merged[key] = os.environ[key]
+    return merged
+
+
+def run_sync(
+    paths: WorkspacePaths,
+    *,
+    since: date | None = None,
+    until: date | None = None,
+    fund_code: str | None = None,
+    adapter_ids: list[str] | None = None,
+    dry_run: bool = False,
+    env_path: Path | None = None,
+    transport: httpx.BaseTransport | None = None,
+    on_adapter_done: Callable[[AdapterSyncResult], None] | None = None,
+) -> SyncSummary:
+    """Run enabled adapters and persist raw records into SQLite `raw_records`."""
+    config = _load_workspace_config(paths.config_path)
+    ws_cfg = config.get("workspace", {})
+    adp_cfg = config.get("adapters", {})
+
+    resolved_fund = (fund_code or str(ws_cfg.get("default_fund", "RBH"))).strip().upper()
+    resolved_since = since or parse_since_arg(str(ws_cfg.get("default_since", "2026-06-01")))
+    resolved_until = until or date.today()
+    if resolved_since > resolved_until:
+        raise ConfigError(
+            f"Başlangıç tarihi ({resolved_since}) bitiş tarihinden ({resolved_until}) büyük olamaz."
+        )
+
+    configured_enabled = list(adp_cfg.get("enabled", ["tr_tefas", "tr_evds"]))
+    selected_ids = adapter_ids if adapter_ids else configured_enabled
+    rate_limits = {
+        str(k): float(v) for k, v in (adp_cfg.get("rate_limits") or {}).items()
+    }
+    env_values = _merged_env(env_path)
+
+    adapters = load_enabled_adapters(
+        selected_ids,
+        rate_limits=rate_limits,
+        env_values=env_values,
+        transport=transport,
+    )
+    if not adapters:
+        raise ConfigError(
+            f"Etkinleştirilmiş ve hazır adaptör bulunamadı: {', '.join(selected_ids)}"
+        )
+
+    summary = SyncSummary(
+        run_id=None,
+        since=resolved_since,
+        until=resolved_until,
+        fund_code=resolved_fund,
+        dry_run=dry_run,
+    )
+
+    if dry_run:
+        chunks = chunk_date_ranges(resolved_since, resolved_until, max_days=28)
+        for adapter in adapters:
+            res = AdapterSyncResult(
+                adapter_id=adapter.manifest.id,
+                status="dry_run",
+                chunks=len(chunks) if adapter.manifest.id == "tr_tefas" else 2,
+            )
+            summary.results.append(res)
+            if on_adapter_done:
+                on_adapter_done(res)
+        return summary
+
+    init_database(paths.db_path)
+    conn = open_write_connection(paths.db_path)
+    try:
+        raw_repo = RawRecordRepository(conn)
+        state_repo = SyncStateRepository(conn)
+        started_at = utc_now_iso()
+        run_id = deterministic_id(
+            "run",
+            "sync",
+            started_at,
+            resolved_fund,
+            resolved_since.isoformat(),
+            resolved_until.isoformat(),
+        )
+        summary.run_id = run_id
+        state_repo.start_run(
+            SyncRun(
+                run_id=run_id,
+                command="sync",
+                started_at=started_at,
+                status="running",
+                params_json=json.dumps(
+                    {
+                        "since": resolved_since.isoformat(),
+                        "until": resolved_until.isoformat(),
+                        "fund": resolved_fund,
+                        "adapters": [a.manifest.id for a in adapters],
+                    },
+                    ensure_ascii=False,
+                ),
+            )
+        )
+
+        for adapter in adapters:
+            aid = adapter.manifest.id
+            res = AdapterSyncResult(adapter_id=aid, status="ok")
+            prev_state = state_repo.get_state(aid)
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                for raw_record in adapter.fetch_raw(
+                    since=resolved_since,
+                    until=resolved_until,
+                    fund_code=resolved_fund,
+                    fetched_at=started_at,
+                ):
+                    res.fetched += 1
+                    if raw_repo.upsert(raw_record):
+                        res.inserted += 1
+                    else:
+                        res.duplicates += 1
+                    if raw_record.effective_date and (
+                        res.last_record_date is None
+                        or raw_record.effective_date > res.last_record_date
+                    ):
+                        res.last_record_date = raw_record.effective_date
+                conn.execute("COMMIT;")
+
+                state_repo.upsert_state(
+                    SyncState(
+                        adapter_id=aid,
+                        last_cursor=resolved_until.isoformat(),
+                        last_success_at=utc_now_iso(),
+                        last_record_date=res.last_record_date
+                        or (prev_state.last_record_date if prev_state else None),
+                        avg_batch_count=float(res.fetched),
+                        health_status="ok",
+                    )
+                )
+            except EngineError as exc:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK;")
+                res.status = "degraded"
+                res.error_code = exc.code
+                res.error_message = exc.message
+                state_repo.upsert_state(
+                    SyncState(
+                        adapter_id=aid,
+                        last_cursor=prev_state.last_cursor if prev_state else None,
+                        last_success_at=prev_state.last_success_at if prev_state else None,
+                        last_record_date=prev_state.last_record_date if prev_state else None,
+                        avg_batch_count=prev_state.avg_batch_count if prev_state else None,
+                        health_status="degraded",
+                        last_error_code=exc.code,
+                        last_error_message=exc.message,
+                    )
+                )
+            summary.results.append(res)
+            if on_adapter_done:
+                on_adapter_done(res)
+
+        final_status: RunStatus = "degraded" if summary.overall_status == "degraded" else "ok"
+        state_repo.finish_run(
+            run_id,
+            status=final_status,
+            finished_at=utc_now_iso(),
+            summary_json=json.dumps(
+                [r.__dict__ for r in summary.results],
+                ensure_ascii=False,
+            ),
+        )
+    finally:
+        conn.close()
+
+    return summary
