@@ -119,6 +119,7 @@ class KapOdaAdapter:
             else manifest.rate_limit_rps
         )
         self._transport = transport
+        self.last_resolution: dict[str, Any] | None = None
 
     @classmethod
     def manifest_path(cls) -> Path:
@@ -136,6 +137,7 @@ class KapOdaAdapter:
         target_companies: list[dict[str, str]] | None = None,
     ) -> Iterator[RawRecord]:
         del fund_code
+        self.last_resolution = None
         targets = target_companies or []
         if not targets:
             if on_progress:
@@ -158,6 +160,8 @@ class KapOdaAdapter:
             # Resolve each ISIN to a verified KAP member OID using any candidate ticker seen.
             resolved_by_oid: dict[str, dict[str, str]] = {}
             code_to_meta: dict[str, dict[str, str]] = {}
+            unresolved_isins: list[str] = []
+            valid_target_count = 0
             for entry in targets:
                 isin = entry.get("isin", "").strip().upper()
                 candidates = [
@@ -167,12 +171,26 @@ class KapOdaAdapter:
                 ]
                 if not isin:
                     continue
+                valid_target_count += 1
                 resolved = _resolve_directory_entry(isin, candidates, directory)
                 if resolved is not None:
                     matched_ticker, info = resolved
                     meta = {"isin": isin, "ticker": matched_ticker, "title": info["title"]}
                     resolved_by_oid[info["oid"]] = meta
                     code_to_meta[matched_ticker] = meta
+                else:
+                    unresolved_isins.append(isin)
+
+            self.last_resolution = {
+                "target_count": valid_target_count,
+                "resolved_count": len(resolved_by_oid),
+                "unresolved_isins": unresolved_isins,
+            }
+            if unresolved_isins and on_progress:
+                on_progress(
+                    f"[tr_kap_oda] UYARI: {len(resolved_by_oid)}/{valid_target_count} şirket "
+                    f"eşleşti; eksik ISIN: {', '.join(unresolved_isins)}"
+                )
 
             oids = sorted(resolved_by_oid.keys())
             if not oids:

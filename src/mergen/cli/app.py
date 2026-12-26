@@ -181,11 +181,20 @@ def sync_command(
             aid = getattr(res, "adapter_id", "")
             status = getattr(res, "status", "")
             if status == "ok":
+                missing = getattr(res, "unresolved_isins", None) or []
+                warn_suffix = ""
+                if missing:
+                    rc = getattr(res, "resolved_count", 0)
+                    tc = getattr(res, "target_count", 0)
+                    warn_suffix = (
+                        f" [yellow]· UYARI: {rc}/{tc} eşleşti "
+                        f"(eksik: {escape(', '.join(missing))})[/yellow]"
+                    )
                 console.print(
                     f"  [green]{escape('[ok]')}[/green] {escape(str(aid))}: "
                     f"çekilen={getattr(res, 'fetched', 0)}, "
                     f"yeni={getattr(res, 'inserted', 0)}, "
-                    f"mükerrer={getattr(res, 'duplicates', 0)}"
+                    f"mükerrer={getattr(res, 'duplicates', 0)}{warn_suffix}"
                 )
             elif status == "degraded":
                 err = f"{getattr(res, 'error_code', '')}: {getattr(res, 'error_message', '')}"
@@ -230,10 +239,22 @@ def sync_command(
     table.add_column("DB Toplam", justify="right")
     table.add_column("Son Tarih / Not")
 
+    warnings: list[str] = []
     for res in summary.results:
         if res.status == "ok":
-            status_cell = "[green]ok[/green]"
-            note = res.last_record_date or "-"
+            if res.unresolved_isins:
+                status_cell = "[yellow]ok (eksik var)[/yellow]"
+                note = (
+                    f"{res.last_record_date or '-'} · "
+                    f"[yellow]{res.resolved_count}/{res.target_count} eşleşti[/yellow]"
+                )
+                warnings.append(
+                    f"{res.adapter_id}: {res.resolved_count}/{res.target_count} şirket eşleşti "
+                    f"— eksik ISIN: {', '.join(res.unresolved_isins)}"
+                )
+            else:
+                status_cell = "[green]ok[/green]"
+                note = res.last_record_date or "-"
         elif res.status == "dry_run":
             status_cell = "[yellow]dry_run[/yellow]"
             note = f"{res.chunks} istek parçası"
@@ -250,6 +271,14 @@ def sync_command(
             note,
         )
     console.print(table)
+    if warnings:
+        console.print(
+            Panel.fit(
+                "\n".join(escape(w) for w in warnings),
+                title="Eksik Eşleşme Uyarısı",
+                border_style="yellow",
+            )
+        )
     if summary.overall_status == "degraded":
         raise typer.Exit(code=2)
 

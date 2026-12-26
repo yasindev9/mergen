@@ -42,6 +42,9 @@ class AdapterSyncResult:
     chunks: int = 1
     error_code: str | None = None
     error_message: str | None = None
+    resolved_count: int | None = None
+    target_count: int | None = None
+    unresolved_isins: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -292,6 +295,21 @@ def run_sync(
                 res.last_record_date = merged_last
                 res.db_total = raw_repo.count_distinct_records(aid)
 
+                resolution = getattr(adapter, "last_resolution", None)
+                warn_code: str | None = None
+                warn_msg: str | None = None
+                if isinstance(resolution, dict):
+                    res.resolved_count = int(resolution.get("resolved_count", 0))
+                    res.target_count = int(resolution.get("target_count", 0))
+                    raw_missing = resolution.get("unresolved_isins") or []
+                    res.unresolved_isins = [str(item) for item in raw_missing if item]
+                    if res.unresolved_isins:
+                        warn_code = "unresolved_isin"
+                        warn_msg = (
+                            f"{res.resolved_count}/{res.target_count} şirket eşleşti; "
+                            f"eksik: {', '.join(res.unresolved_isins)}"
+                        )
+
                 state_repo.upsert_state(
                     SyncState(
                         adapter_id=aid,
@@ -300,6 +318,8 @@ def run_sync(
                         last_record_date=merged_last,
                         avg_batch_count=float(res.fetched),
                         health_status="ok",
+                        last_error_code=warn_code,
+                        last_error_message=warn_msg,
                     )
                 )
             except EngineError as exc:

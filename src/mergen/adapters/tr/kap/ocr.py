@@ -14,6 +14,7 @@ import pdfplumber
 from mergen.domain.errors import RecordValidationError
 
 _OCR_ENGINE: Any = None
+_OCR_BORDER_PAD = 40
 
 
 def _optimal_intra_threads() -> int:
@@ -29,14 +30,61 @@ def _get_ocr_engine() -> Any:
         from rapidocr_onnxruntime import RapidOCR
 
         # Benchmarked on RBH Nov 2026 PDR (16 logical CPUs): disabling 180-deg
-        # orientation cls, capping intra-op threads at 6, and rec_batch_num=2 cut
-        # OCR time from 71.32s -> 12.82s (~5.6x) with 35/35 exact accuracy.
+        # orientation cls, capping intra-op threads at 6, rec_batch_num=2, and a
+        # 40px white border cut OCR from 71.32s -> 11.69s (~6.1x) while recovering
+        # edge rows like LMKDC (35/35 exact, 0 diffs).
         _OCR_ENGINE = RapidOCR(
             use_cls=False,
             intra_op_num_threads=_optimal_intra_threads(),
             rec_batch_num=2,
         )
     return _OCR_ENGINE
+
+
+def _pad_white_border(img: np.ndarray, pad: int) -> np.ndarray:
+    """Add white padding so DBNet detects text hugging page edges."""
+    if pad <= 0:
+        return img
+    pad_width = ((pad, pad), (pad, pad), (0, 0)) if img.ndim == 3 else ((pad, pad), (pad, pad))
+    return np.pad(img, pad_width, mode="constant", constant_values=255)
+
+
+def _group_ocr_items(
+    result: list[Any],
+    *,
+    page_num: int,
+    orig_height: int,
+    orig_width: int,
+    pad: int = 0,
+) -> list[OcrRow]:
+    """Shift coordinates back from padded image space and group cells into rows."""
+    items: list[tuple[float, float, str, float]] = []
+    for box, text, score in result or []:
+        xs = [float(pt[0]) - pad for pt in box]
+        ys = [float(pt[1]) - pad for pt in box]
+        items.append((sum(ys) / 4.0, max(0.0, min(xs)), str(text).strip(), float(score)))
+    items.sort(key=lambda t: (t[0], t[1]))
+
+    y_tol = max(10.0, orig_height * 0.0085)
+    grouped: list[tuple[float, list[OcrCell]]] = []
+    for cy, x_min, text, score in items:
+        if not text:
+            continue
+        x_ratio = min(1.0, max(0.0, x_min / orig_width))
+        cell = OcrCell(x_ratio=x_ratio, text=text, score=score)
+        if grouped and abs(cy - grouped[-1][0]) <= y_tol:
+            grouped[-1][1].append(cell)
+        else:
+            grouped.append((cy, [cell]))
+
+    return [
+        OcrRow(
+            page=page_num,
+            y_ratio=min(1.0, max(0.0, cy / orig_height)),
+            cells=tuple(sorted(cells, key=lambda c: c.x_ratio)),
+        )
+        for cy, cells in grouped
+    ]
 
 
 @dataclass(frozen=True)
@@ -152,33 +200,22 @@ def _extract_ocr_rows(
                 on_progress(f"OCR sayfa {p_idx + 1}/{page_count}")
             page = doc[p_idx]
             bitmap = page.render(scale=scale)
-            img = np.array(bitmap.to_pil())
-            height, width = img.shape[0], img.shape[1]
-            result, _ = engine(img, use_cls=False)
+            orig_img = np.array(bitmap.to_pil())
+            height, width = orig_img.shape[0], orig_img.shape[1]
+            padded_img = _pad_white_border(orig_img, _OCR_BORDER_PAD)
+            result, _ = engine(padded_img, use_cls=False)
 
-            items: list[tuple[float, float, str, float]] = []
-            for box, text, score in result or []:
-                xs = [float(pt[0]) for pt in box]
-                ys = [float(pt[1]) for pt in box]
-                items.append((sum(ys) / 4.0, min(xs), str(text).strip(), float(score)))
-            items.sort(key=lambda t: (t[0], t[1]))
-
-            y_tol = max(10.0, height * 0.0085)
-            grouped: list[tuple[float, list[OcrCell]]] = []
-            for cy, x_min, text, score in items:
-                if not text:
-                    continue
-                cell = OcrCell(x_ratio=x_min / width, text=text, score=score)
-                if grouped and abs(cy - grouped[-1][0]) <= y_tol:
-                    grouped[-1][1].append(cell)
-                else:
-                    grouped.append((cy, [cell]))
-
+            candidate_rows = _group_ocr_items(
+                result or [],
+                page_num=p_idx + 1,
+                orig_height=height,
+                orig_width=width,
+                pad=_OCR_BORDER_PAD,
+            )
             page_rows: list[OcrRow] = []
             hit_section_iv = False
-            for cy, cells in grouped:
-                sorted_cells = tuple(sorted(cells, key=lambda c: c.x_ratio))
-                joined = " ".join(c.text for c in sorted_cells).upper()
+            for row in candidate_rows:
+                joined = " ".join(c.text for c in row.cells).upper()
                 joined_compact = joined.replace(" ", "")
                 if (
                     "III-FON" in joined_compact
@@ -193,7 +230,7 @@ def _extract_ocr_rows(
                     or "FONTOPLAMDEGER" in joined_compact
                 ):
                     hit_section_iv = True
-                page_rows.append(OcrRow(page=p_idx + 1, y_ratio=cy / height, cells=sorted_cells))
+                page_rows.append(row)
 
             rows.extend(page_rows)
             if hit_section_iv:
