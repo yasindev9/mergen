@@ -189,10 +189,11 @@ def _extract_ocr_rows(
     try:
         page_count = len(doc)
         rows: list[OcrRow] = []
-        # Most KAP PDR PDFs start Section III on page 2; scan from page 2 first to save time,
-        # falling back to page 1 only if Section III was not found.
-        order = list(range(1, page_count)) + [0] if page_count > 1 else [0]
+        # Most KAP PDR PDFs start Section III on page 1 or page 2; scan page 2 first,
+        # then page 1 if Section III wasn't on page 2, before touching later pages.
+        order = [1, 0, *range(2, page_count)] if page_count > 1 else [0]
         found_section_iii = False
+        saw_section_iv = False
         for p_idx in order:
             if p_idx == 0 and found_section_iii:
                 continue
@@ -223,18 +224,19 @@ def _extract_ocr_rows(
                     or "A.PAY" in joined_compact
                 ):
                     found_section_iii = True
-                if found_section_iii and (
+                if (
                     "IV-FON" in joined_compact
                     or "1V-FON" in joined_compact
                     or "TOPLAMDEGERTABLOSU" in joined_compact
-                    or "FONTOPLAMDEGER" in joined_compact
-                ):
+                ) or (found_section_iii and "FONTOPLAMDEGER" in joined_compact):
                     hit_section_iv = True
                 page_rows.append(row)
 
             rows.extend(page_rows)
-            if hit_section_iv:
+            saw_section_iv = saw_section_iv or hit_section_iv
+            if saw_section_iv and found_section_iii:
                 break
+        rows.sort(key=lambda r: (r.page, r.y_ratio))
         return page_count, rows
     finally:
         doc.close()

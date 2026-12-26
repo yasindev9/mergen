@@ -134,12 +134,13 @@ def parse_pdr_rows(rows: list[OcrRow]) -> tuple[list[PdrHolding], dict[str, floa
     Returns (holdings, group_totals) where `group_totals` captures parsed summary
     rows such as `A.Grup Toplam` for mathematical cross-validation.
     """
+    ordered_rows = sorted(rows, key=lambda r: (r.page, r.y_ratio))
     in_section_iii = False
     section = "A_PAY"
     holdings: list[PdrHolding] = []
     group_totals: dict[str, float] = {}
 
-    for idx, row in enumerate(rows):
+    for idx, row in enumerate(ordered_rows):
         joined = " ".join(c.text for c in row.cells).strip()
         upper_compact = joined.upper().replace(" ", "")
 
@@ -186,8 +187,8 @@ def parse_pdr_rows(rows: list[OcrRow]) -> tuple[list[PdrHolding], dict[str, floa
         ]
         # Merge adjacent name continuation lines directly above/below in the issuer column
         name_above: list[str] = []
-        if idx > 0 and rows[idx - 1].page == row.page:
-            prev = rows[idx - 1]
+        if idx > 0 and ordered_rows[idx - 1].page == row.page:
+            prev = ordered_rows[idx - 1]
             prev_gap = row.y_ratio - prev.y_ratio
             prev_text = " ".join(c.text for c in prev.cells)
             prev_upper = prev_text.upper().replace(" ", "")
@@ -208,8 +209,8 @@ def parse_pdr_rows(rows: list[OcrRow]) -> tuple[list[PdrHolding], dict[str, floa
                     name_above = prev_name
 
         name_below: list[str] = []
-        if idx + 1 < len(rows) and rows[idx + 1].page == row.page:
-            nxt = rows[idx + 1]
+        if idx + 1 < len(ordered_rows) and ordered_rows[idx + 1].page == row.page:
+            nxt = ordered_rows[idx + 1]
             nxt_gap = nxt.y_ratio - row.y_ratio
             nxt_text = " ".join(c.text for c in nxt.cells)
             if nxt_gap <= 0.018 and not _ISIN_RE.search(nxt_text.upper().replace(" ", "")):
