@@ -318,6 +318,8 @@ def classify_table_schema(headers: tuple[str, ...]) -> str:
     joined = _tr_lower(" ".join(headers))
     if "mevcut sermaye" in joined and "yeni sermaye" in joined:
         return "equity_issuance"
+    if "mevcut çıkarılmış sermaye" in joined and "yeni çıkarılmış sermaye" in joined:
+        return "capital_increase"
     if "ihraç tavanı" in joined and ("kurucu" in joined or "fon kullanıcı" in joined):
         return "other_instrument"
     if "ihraç tavanı" in joined:
@@ -460,6 +462,29 @@ def format_spk_table_row(
             "regulatory_decision",
             f"İdari Para Cezası · {company}",
             " · ".join(bits) or labeled_excerpt,
+            labeled_excerpt,
+        )
+
+    if schema == "capital_increase":
+        company = _find_col_any(row, "ünvan", "unvan", "şirket", "ortaklık") or next(
+            iter(row.values()), ""
+        )
+        old_val, _ = _parse_tr_number(_find_col_any(row, "mevcut", exclude=("yeni",)))
+        new_val, _ = _parse_tr_number(_find_col_any(row, "yeni"))
+        if old_val is not None and new_val is not None:
+            diff = new_val - old_val
+            sign = "+" if diff >= 0 else ""
+            diff_txt = f"{sign}{_fmt_tr_amount(diff)}"
+            summary = (
+                f"Çıkarılmış Sermaye: {_fmt_tr_amount(old_val)} → "
+                f"{_fmt_tr_amount(new_val)} ({diff_txt})"
+            )
+        else:
+            summary = labeled_excerpt
+        return (
+            "bulletin_item",
+            f"Sermaye Artırımı · {company}",
+            summary,
             labeled_excerpt,
         )
 

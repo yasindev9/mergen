@@ -49,6 +49,8 @@ _TABLE_HEADER_MARKERS = (
     "NOMINAL",
     "IHRAC TAVANI",
     "MEVCUT SERMAYE",
+    "MEVCUT CIKARILMIS",
+    "YENI CIKARILMIS",
     "BEDELSIZ SERMAYE",
     "MEVCUT YENI SATIS",
     "ORTAKLIK SERMAYE",
@@ -62,6 +64,7 @@ _TABLE_HEADER_MARKERS = (
     "SATIS TURU",
     "IPC UYGULANAN",
     "VERILEN IPC",
+    "TC VERGI",
 )
 _SANCTION_KEYWORDS = (
     "SUC DUYUR",
@@ -359,6 +362,24 @@ def extract_context_snippet(
     max_chars: int = 340,
 ) -> str:
     """Extract a boundary-safe snippet centered on `target` (prose vs flattened PDF table)."""
+    # Single-column fund lists (e.g. liquidation/conversion lists titled `Fonun Ünvanı`):
+    # keep only the matching line instead of gluing neighboring funds together.
+    if "\n" in raw_text and "FONUN UNVANI" in normalize_tr_text(raw_text):
+        core = _core_tokens(target.name)
+        line_probes = [
+            " ".join(core[:2]) if len(core) >= 2 else "",
+            target.ticker.translate(_TR_TRANS).upper(),
+        ]
+        for line in raw_text.splitlines():
+            stripped_line = " ".join(line.split()).strip()
+            if not stripped_line:
+                continue
+            norm_line = normalize_tr_text(stripped_line)
+            if norm_line == "FONUN UNVANI":
+                continue
+            if any(p and p in norm_line for p in line_probes):
+                return f"Fon: {stripped_line}"
+
     cleaned = " ".join(raw_text.replace("\r", " ").replace("\n", " ").split())
     if not cleaned:
         return ""
@@ -414,13 +435,18 @@ def extract_context_snippet(
         suffix = "…" if end < len(cleaned) else ""
         return f"{snippet}{suffix} [PDF tablosu — tam satır için kaynak PDF]"
 
-    # Prose decision: start at the target's own sentence even if raw_start == 0,
-    # so an unrelated preceding sentence is never dragged into the snippet.
+    # Prose decision: start at the target's own sentence (or `a)`/`b)` sub-item marker)
+    # so an unrelated preceding item/person is never dragged into the snippet.
     left_budget = max(80, max_chars // 2)
     raw_start = max(0, match_pos - left_budget)
     start = raw_start
+    sub_item_match = None
+    for m_sub in re.finditer(r"(?:^|\s)([a-zçğıöşü]\)\s+)", cleaned[raw_start:match_pos]):
+        sub_item_match = raw_start + m_sub.start(1)
     sent_start = _find_prev_sentence_start(cleaned, raw_start, match_pos)
-    if sent_start is not None:
+    if sub_item_match is not None and (sent_start is None or sub_item_match > sent_start):
+        start = sub_item_match
+    elif sent_start is not None:
         start = sent_start
     elif raw_start > 0:
         ws = cleaned.find(" ", raw_start, match_pos)

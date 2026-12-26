@@ -566,3 +566,42 @@ def test_spk_table_normalization_math_guard_and_precedence() -> None:
     assert any("Tavan: 5 Mr TL" in s for s in snippets)
     assert all("Komşu Şirket" not in s for s in snippets)
 
+    # 6) PYŞ capital increase schema avoids merged-header collision.
+    cap_headers = (
+        "Portföy Yönetim Şirketinin Ünvanı",
+        "Mevcut Çıkarılmış Sermaye",
+        "Mevcut Çıkarılmış Sermaye Yeni Çıkarılmış Sermaye",
+    )
+    cap_row = {
+        cap_headers[0]: "Örnek Portföy Yönetimi AŞ",
+        cap_headers[1]: "400.000.000",
+        cap_headers[2]: "900.000.000",
+    }
+    assert classify_table_schema(cap_headers) == "capital_increase"
+    _, cap_head, cap_sum, _ = format_spk_table_row(cap_headers, cap_row)
+    assert "Örnek Portföy" in cap_head
+    assert cap_sum == "Çıkarılmış Sermaye: 400M TL → 900M TL (+500M TL)"
+
+    # 7) Single-column `Fonun Ünvanı` list keeps only matching fund line,
+    #    and alphabetical sub-item (`b) `) clips out preceding person's `a)` row.
+    fund_list = (
+        "6. Fon tasfiye talepleri olumlu karşılanmıştır.\n"
+        "Fonun Ünvanı\n"
+        "Örnek Portföy Yönetimi AŞ Alfa Fonu\n"
+        "Başka Portföy Yönetimi AŞ Beta Fonu\n"
+    )
+    list_target = ChainTarget(
+        "f_tst", "TST", "ÖRNEK PORTFÖY KATILIM FONU", is_fund=True
+    )
+    assert (
+        extract_context_snippet(fund_list, list_target)
+        == "Fon: Örnek Portföy Yönetimi AŞ Alfa Fonu"
+    )
+    sub_prose = (
+        "Lisans İptal Süresi Örnek Kişi 11*******38 Tüm Lisanslar "
+        "b) Örnek Mağaza AŞ pay piyasası işlemleri nedeniyle iptal kararı verildi."
+    )
+    sub_snip = extract_context_snippet(sub_prose, comp, max_chars=180)
+    assert sub_snip.startswith("…b) Örnek Mağaza")
+    assert "Örnek Kişi" not in sub_snip
+
