@@ -1,5 +1,16 @@
 """Pure, read-only analytical computations (zero SQLite access or writes)."""
 
+from mergen.analysis.event_chain import (
+    ChainNode,
+    ChainTarget,
+    CitationSource,
+    EntityEventChain,
+    RawEventInput,
+    SpkMatch,
+    build_event_chains,
+    match_spk_event_to_target,
+    normalize_tr_text,
+)
 from mergen.analysis.fund_metrics import (
     BenchmarkComparison,
     FundMetricsReport,
@@ -26,7 +37,11 @@ from mergen.analysis.windows import DateWindow, resolve_window
 
 __all__ = [
     "BenchmarkComparison",
+    "ChainNode",
+    "ChainTarget",
+    "CitationSource",
     "DateWindow",
+    "EntityEventChain",
     "FundMetricsReport",
     "FundProfile",
     "HoldingChange",
@@ -34,8 +49,11 @@ __all__ = [
     "NetFlowSummary",
     "PeriodMetricSummary",
     "PortfolioSnapshot",
+    "RawEventInput",
     "SnapshotDiff",
+    "SpkMatch",
     "TimePoint",
+    "build_event_chains",
     "compare_benchmark",
     "compute_fund_metrics",
     "compute_hhi",
@@ -43,6 +61,8 @@ __all__ = [
     "diff_all_snapshots",
     "diff_snapshots",
     "estimate_net_flow",
+    "match_spk_event_to_target",
+    "normalize_tr_text",
     "resolve_window",
     "summarize_series",
 ]
