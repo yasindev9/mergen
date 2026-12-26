@@ -37,6 +37,7 @@ class AdapterSyncResult:
     fetched: int = 0
     inserted: int = 0
     duplicates: int = 0
+    db_total: int = 0
     last_record_date: str | None = None
     chunks: int = 1
     error_code: str | None = None
@@ -101,6 +102,7 @@ def _collect_target_companies_from_raw(
     without needing `parse` between Wave 1 (PDR) and Wave 2 (company ODA).
     """
     candidates_by_isin: dict[str, list[str]] = {}
+    names_by_isin: dict[str, list[str]] = {}
     all_pdrs = []
     for status in ("pending", "parsed"):
         all_pdrs.extend(raw_repo.list_by_status(status, adapter_id="tr_kap", limit=500))
@@ -123,9 +125,16 @@ def _collect_target_companies_from_raw(
             bucket = candidates_by_isin.setdefault(h.isin, [])
             if h.ticker and h.ticker not in bucket:
                 bucket.append(h.ticker)
+            name_bucket = names_by_isin.setdefault(h.isin, [])
+            if h.issuer_name and h.issuer_name not in name_bucket:
+                name_bucket.append(h.issuer_name)
 
     return [
-        {"isin": isin, "tickers": ",".join(tickers)}
+        {
+            "isin": isin,
+            "tickers": ",".join(tickers),
+            "names": "|".join(names_by_isin.get(isin, [])),
+        }
         for isin, tickers in sorted(candidates_by_isin.items())
     ]
 
@@ -274,13 +283,21 @@ def run_sync(
                     ):
                         res.last_record_date = raw_record.effective_date
 
+                prev_last = prev_state.last_record_date if prev_state else None
+                merged_last = (
+                    max(prev_last, res.last_record_date)
+                    if prev_last and res.last_record_date
+                    else (res.last_record_date or prev_last)
+                )
+                res.last_record_date = merged_last
+                res.db_total = raw_repo.count_distinct_records(aid)
+
                 state_repo.upsert_state(
                     SyncState(
                         adapter_id=aid,
                         last_cursor=resolved_until.isoformat(),
                         last_success_at=utc_now_iso(),
-                        last_record_date=res.last_record_date
-                        or (prev_state.last_record_date if prev_state else None),
+                        last_record_date=merged_last,
                         avg_batch_count=float(res.fetched),
                         health_status="ok",
                     )
@@ -291,6 +308,7 @@ def run_sync(
                 res.status = "degraded"
                 res.error_code = exc.code
                 res.error_message = exc.message
+                res.db_total = raw_repo.count_distinct_records(aid)
                 state_repo.upsert_state(
                     SyncState(
                         adapter_id=aid,

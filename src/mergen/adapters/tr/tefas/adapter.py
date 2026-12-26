@@ -25,6 +25,13 @@ from mergen.domain.models import (
 BASE_API = "https://www.tefas.gov.tr/api/funds"
 DETAIL_URL_TEMPLATE = "https://www.tefas.gov.tr/tr/fund-detail/{fund_code}"
 _ALLOC_META_KEYS = frozenset({"fonKodu", "fonUnvan", "tarih", "rn", "bilFiyat"})
+# Dynamic server-side fields that change across requests without altering data.
+_VOLATILE_ROW_KEYS = frozenset({"rn", "bilFiyat"})
+
+
+def _strip_volatile_keys(row: dict[str, Any]) -> dict[str, Any]:
+    """Strip dynamic server metadata so identical historical rows keep the same hash."""
+    return {k: v for k, v in row.items() if k not in _VOLATILE_ROW_KEYS}
 
 
 def _extract_json_object(html: str, key: str) -> dict[str, Any] | None:
@@ -171,6 +178,7 @@ class TefasAdapter:
                     row_date = str(row.get("tarih") or "").strip()
                     if not row_date:
                         continue
+                    canonical_row = _strip_volatile_keys(row)
                     yield RawRecord.create(
                         adapter_id=self.manifest.id,
                         slot="fund_data",
@@ -178,7 +186,7 @@ class TefasAdapter:
                         source_url=gen_url,
                         payload_format="json",
                         payload=json.dumps(
-                            {"kind": "general", "data": row},
+                            {"kind": "general", "data": canonical_row},
                             ensure_ascii=False,
                             sort_keys=True,
                         ),
@@ -195,6 +203,7 @@ class TefasAdapter:
                     row_date = str(row.get("tarih") or "").strip()
                     if not row_date:
                         continue
+                    canonical_row = _strip_volatile_keys(row)
                     yield RawRecord.create(
                         adapter_id=self.manifest.id,
                         slot="fund_data",
@@ -202,7 +211,7 @@ class TefasAdapter:
                         source_url=alloc_url,
                         payload_format="json",
                         payload=json.dumps(
-                            {"kind": "alloc", "data": row},
+                            {"kind": "alloc", "data": canonical_row},
                             ensure_ascii=False,
                             sort_keys=True,
                         ),

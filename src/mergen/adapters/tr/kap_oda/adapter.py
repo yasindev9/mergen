@@ -50,6 +50,46 @@ def _parse_kap_date(raw_date: str) -> str:
     return raw_date.strip()[:10]
 
 
+def _resolve_directory_entry(
+    isin: str,
+    candidates: list[str],
+    directory: dict[str, dict[str, str]],
+) -> tuple[str, dict[str, str]] | None:
+    """Resolve an ISIN to a verified KAP BIST directory entry without fuzzy guesswork."""
+    for cand in candidates:
+        info = directory.get(cand)
+        if info:
+            return cand, info
+
+    if len(isin) >= 8 and isin.startswith("TR"):
+        # Turkish equity ISINs commonly embed the ticker or stem at positions 3..8.
+        isin_ticker = isin[3:8]
+        info = directory.get(isin_ticker)
+        if info:
+            return isin_ticker, info
+
+        stem = re.sub(r"\d+$", "", isin_ticker)
+        if len(stem) >= 4:
+            if stem in directory:
+                return stem, directory[stem]
+            prefix_matches = [code for code in directory if code.startswith(stem)]
+            if len(prefix_matches) == 1:
+                matched = prefix_matches[0]
+                return matched, directory[matched]
+
+    # Also allow stripping trailing OCR '0' digits on candidate tickers (e.g. EUPW0 -> EUPW).
+    for cand in candidates:
+        trimmed = re.sub(r"0+$", "", cand)
+        if len(trimmed) >= 4 and trimmed != cand:
+            if trimmed in directory:
+                return trimmed, directory[trimmed]
+            prefix_matches = [code for code in directory if code.startswith(trimmed)]
+            if len(prefix_matches) == 1:
+                matched = prefix_matches[0]
+                return matched, directory[matched]
+    return None
+
+
 def _extract_codes(item: dict[str, Any]) -> set[str]:
     codes: set[str] = set()
     for field in ("stockCodes", "relatedStocks"):
@@ -127,13 +167,12 @@ class KapOdaAdapter:
                 ]
                 if not isin:
                     continue
-                for cand in candidates:
-                    info = directory.get(cand)
-                    if info:
-                        meta = {"isin": isin, "ticker": cand, "title": info["title"]}
-                        resolved_by_oid[info["oid"]] = meta
-                        code_to_meta[cand] = meta
-                        break
+                resolved = _resolve_directory_entry(isin, candidates, directory)
+                if resolved is not None:
+                    matched_ticker, info = resolved
+                    meta = {"isin": isin, "ticker": matched_ticker, "title": info["title"]}
+                    resolved_by_oid[info["oid"]] = meta
+                    code_to_meta[matched_ticker] = meta
 
             oids = sorted(resolved_by_oid.keys())
             if not oids:

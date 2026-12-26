@@ -86,7 +86,7 @@ def _extract_ticker_and_name(left_texts: list[str], isin: str) -> tuple[str, str
     """Split ticker and issuer name even when OCR merges them into one box."""
     filtered = [t.strip() for t in left_texts if t.strip() and not _NOISE_NAME_RE.match(t.strip())]
     if not filtered:
-        return isin[2:7], isin
+        return isin[3:8], isin
 
     first = filtered[0]
     rest_parts = filtered[1:]

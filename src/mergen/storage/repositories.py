@@ -132,6 +132,15 @@ class RawRecordRepository(_BaseRepository):
         ).fetchall()
         return {str(r["source_record_id"]) for r in rows}
 
+    def count_distinct_records(self, adapter_id: str) -> int:
+        """Return unique source_record_id count stored for an adapter."""
+        row = self._exec(
+            "SELECT COUNT(DISTINCT source_record_id) AS cnt FROM raw_records WHERE adapter_id = ?",
+            (adapter_id,),
+            context="raw_records.count_distinct_records",
+        ).fetchone()
+        return int(row["cnt"]) if row else 0
+
     def mark_status(
         self,
         record_id: str,

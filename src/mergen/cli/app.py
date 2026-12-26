@@ -1,4 +1,4 @@
-"""mergen CLI (typer + rich) — Phase 1A skeleton (`init` and `help`)."""
+"""mergen CLI (typer + rich)."""
 
 from __future__ import annotations
 
@@ -15,12 +15,14 @@ from rich.table import Table
 from mergen import __version__
 from mergen.config import resolve_workspace_path
 from mergen.domain.errors import EngineError
-from mergen.pipeline import parse_since_arg, run_parse, run_sync
+from mergen.pipeline import clear_workspace, list_funds, parse_since_arg, run_parse, run_sync
 from mergen.storage import init_database
+
+_APP_TAGLINE = "Yatırım fonları ve şirket bildirimleri için yerel veri ve analiz aracı"
 
 app = typer.Typer(
     name="mergen",
-    help="Yerel, kanıtlı ve LLM bağımsız finansal araştırma motoru.",
+    help=_APP_TAGLINE,
     no_args_is_help=False,
     add_completion=False,
 )
@@ -30,8 +32,7 @@ console = Console()
 def _render_help() -> None:
     console.print(
         Panel.fit(
-            f"[bold cyan]mergen[/bold cyan] v{__version__}\n"
-            "Yerel, kanıtlı ve LLM bağımsız araştırma motoru",
+            f"[bold cyan]mergen[/bold cyan] v{__version__}\n{_APP_TAGLINE}",
             border_style="cyan",
         )
     )
@@ -59,6 +60,16 @@ def _render_help() -> None:
             "mergen parse [--reparse]",
             "[green]Hazır[/green]",
             "İnternetsiz olarak ham veriyi düğüm, bağ, olay ve ölçümlere işler",
+        ),
+        (
+            "mergen funds",
+            "[green]Hazır[/green]",
+            "Veritabanında hazır bulunan fonları ve tarih aralıklarını listeler",
+        ),
+        (
+            "mergen clear [--parse] [--yes]",
+            "[green]Hazır[/green]",
+            "Tüm veriyi veya yalnızca işlenmiş katmanı (--parse) sıfırlar",
         ),
         (
             "mergen analyze RBH [6m]",
@@ -216,6 +227,7 @@ def sync_command(
     table.add_column("Çekilen", justify="right")
     table.add_column("Yeni", justify="right")
     table.add_column("Mükerrer", justify="right")
+    table.add_column("DB Toplam", justify="right")
     table.add_column("Son Tarih / Not")
 
     for res in summary.results:
@@ -234,6 +246,7 @@ def sync_command(
             str(res.fetched),
             str(res.inserted),
             str(res.duplicates),
+            "-" if res.status == "dry_run" else str(res.db_total),
             note,
         )
     console.print(table)
@@ -279,3 +292,117 @@ def parse_command(
     )
     if summary.rejected > 0 and summary.parsed == 0:
         raise typer.Exit(code=2)
+
+
+@app.command("funds")
+def funds_command(
+    workspace: Annotated[
+        Path | None,
+        typer.Option("--workspace", help="Özel çalışma alanı klasörü yolu."),
+    ] = None,
+) -> None:
+    """Veritabanında hazır bulunan fonları ve kapsamlarını listeler."""
+    try:
+        paths = resolve_workspace_path(workspace)
+        funds = list_funds(paths)
+    except EngineError as exc:
+        console.print(f"[red]Hata ({exc.code}):[/red] {exc.message}")
+        raise typer.Exit(code=1) from exc
+
+    if not funds:
+        console.print(
+            "[yellow]Veritabanında henüz işlenmiş fon yok.[/yellow] "
+            "Önce `mergen sync` ve `mergen parse` çalıştırın."
+        )
+        return
+
+    table = Table(title="Kayıtlı Fonlar", show_header=True, header_style="bold")
+    table.add_column("Kod", style="cyan", no_wrap=True)
+    table.add_column("ISIN", no_wrap=True)
+    table.add_column("Fon Adı")
+    table.add_column("Tarih Aralığı")
+    table.add_column("Gözlem", justify="right", no_wrap=True)
+    table.add_column("PDR", justify="right", no_wrap=True)
+    table.add_column("Varlık", justify="right", no_wrap=True)
+
+    for item in funds:
+        span = (
+            f"{item.first_date} → {item.last_date}"
+            if item.first_date and item.last_date
+            else "-"
+        )
+        table.add_row(
+            item.code,
+            item.isin or "-",
+            escape(item.name),
+            span,
+            str(item.observation_count),
+            str(item.pdr_count),
+            f"{item.active_holdings}/{item.total_holdings}",
+        )
+    console.print(table)
+
+
+@app.command("clear")
+def clear_command(
+    parse_only: Annotated[
+        bool,
+        typer.Option("--parse", help="Ham veriyi korur, yalnızca işlenmiş tabloları temizler."),
+    ] = False,
+    yes: Annotated[
+        bool,
+        typer.Option("--yes", "-y", help="Onay sorusu sormadan devam eder."),
+    ] = False,
+    workspace: Annotated[
+        Path | None,
+        typer.Option("--workspace", help="Özel çalışma alanı klasörü yolu."),
+    ] = None,
+) -> None:
+    """Tüm veritabanını veya yalnızca işlenmiş katmanı (`--parse`) temizler."""
+    try:
+        paths = resolve_workspace_path(workspace)
+    except EngineError as exc:
+        console.print(f"[red]Hata ({exc.code}):[/red] {exc.message}")
+        raise typer.Exit(code=1) from exc
+
+    if not paths.db_path.exists():
+        console.print(f"[yellow]Temizlenecek veritabanı bulunamadı:[/yellow] {paths.db_path}")
+        return
+
+    if parse_only:
+        prompt = (
+            f"{paths.db_path} içindeki tüm işlenmiş tablolar (düğüm, bağ, olay, gözlem, kanıt) "
+            "silinecek ve ham kayıtlar yeniden işlenmek üzere 'pending' durumuna alınacak. "
+            "Ham veriler korunur. Devam edilsin mi?"
+        )
+    else:
+        prompt = (
+            f"DİKKAT: {paths.db_path} içindeki TÜM ham ve işlenmiş veriler kalıcı olarak silinecek "
+            "(KAP PDR OCR çıktıları dahil — yeniden sync uzun sürebilir). "
+            "config.toml ve tablo şeması korunur. Devam edilsin mi?"
+        )
+
+    if not yes and not typer.confirm(prompt, default=False):
+        console.print("[dim]İşlem iptal edildi.[/dim]")
+        return
+
+    try:
+        summary = clear_workspace(paths, parse_only=parse_only)
+    except EngineError as exc:
+        console.print(f"[red]Hata ({exc.code}):[/red] {exc.message}")
+        raise typer.Exit(code=1) from exc
+
+    mode_title = "İşlenmiş katman temizlendi" if parse_only else "Veritabanı sıfırlandı"
+    extra_line = (
+        f"\nPending durumuna alınan ham kayıt: {summary.raw_records_reset}"
+        if parse_only
+        else "\nconfig.toml ve veritabanı şeması korundu."
+    )
+    console.print(
+        Panel.fit(
+            f"[bold green]{mode_title}[/bold green]\n"
+            f"Silinen toplam satır: {summary.total_deleted}{extra_line}",
+            title="mergen clear",
+            border_style="green",
+        )
+    )
