@@ -54,6 +54,8 @@ class ParsedBatch:
     observations: list[Observation] = field(default_factory=list)
     evidence: list[Evidence] = field(default_factory=list)
     evidence_links: list[tuple[str, str, str]] = field(default_factory=list)
+    snapshot_src_entity_id: str | None = None
+    snapshot_date: str | None = None
     skipped_reason: str | None = None
 
 

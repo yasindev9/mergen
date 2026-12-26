@@ -1,0 +1,16 @@
+id: tr_kap
+slots:
+  - fund_data
+adapter_version: "0.1.0"
+schema_version: "1.0"
+entrypoint: "mergen.adapters.tr.kap.adapter:KapPdrAdapter"
+mode: http_fetch
+source_name: "KAP (Kamuyu Aydınlatma Platformu — Aylık PDR)"
+source_base_url: "https://www.kap.org.tr"
+rate_limit_rps: 0.5
+supports_incremental: true
+required_env_vars: []
+optional_extras:
+  - parse-pdf
+  - parse-ocr
+license_notes: "Kamuya açık resmî fon bildirimleri; nazik hız sınırı uygulanır."

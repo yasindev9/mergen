@@ -146,6 +146,11 @@ def run_sync(
                 planned_chunks = len(chunks)
             elif adapter.manifest.id == "tr_spk":
                 planned_chunks = resolved_until.year - resolved_since.year + 1
+            elif adapter.manifest.id == "tr_kap":
+                months = (resolved_until.year - resolved_since.year) * 12 + (
+                    resolved_until.month - resolved_since.month
+                )
+                planned_chunks = max(1, months + 1)
             else:
                 planned_chunks = 2
             res = AdapterSyncResult(
@@ -196,24 +201,24 @@ def run_sync(
             res = AdapterSyncResult(adapter_id=aid, status="ok")
             prev_state = state_repo.get_state(aid)
             try:
-                conn.execute("BEGIN IMMEDIATE;")
                 for raw_record in adapter.fetch_raw(
                     since=resolved_since,
                     until=resolved_until,
                     fund_code=resolved_fund,
                     fetched_at=started_at,
                 ):
-                    res.fetched += 1
+                    conn.execute("BEGIN IMMEDIATE;")
                     if raw_repo.upsert(raw_record):
                         res.inserted += 1
                     else:
                         res.duplicates += 1
+                    conn.execute("COMMIT;")
+                    res.fetched += 1
                     if raw_record.effective_date and (
                         res.last_record_date is None
                         or raw_record.effective_date > res.last_record_date
                     ):
                         res.last_record_date = raw_record.effective_date
-                conn.execute("COMMIT;")
 
                 state_repo.upsert_state(
                     SyncState(

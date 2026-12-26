@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Iterable, Sequence
+from datetime import date, timedelta
 from typing import Any
 
 from mergen.domain.errors import EngineError, ReadOnlyViolationError, StorageError
@@ -351,6 +352,34 @@ class EdgeRepository(_BaseRepository):
             (valid_to, edge_id),
             context="edges.close_edge",
         )
+
+    def close_missing_snapshot_edges(
+        self,
+        src_entity_id: str,
+        relation_type: str,
+        snapshot_date: str,
+        keep_dst_ids: set[str],
+    ) -> int:
+        """Close prior open snapshot edges absent from the new snapshot report."""
+        close_date = (date.fromisoformat(snapshot_date) - timedelta(days=1)).isoformat()
+        rows = self._exec(
+            """
+            SELECT id, dst_entity_id FROM edges
+            WHERE src_entity_id = ?
+              AND relation_type = ?
+              AND source_scope = 'snapshot'
+              AND valid_from < ?
+              AND (valid_to IS NULL OR valid_to >= ?)
+            """,
+            (src_entity_id, relation_type, snapshot_date, snapshot_date),
+            context="edges.list_open_snapshots",
+        ).fetchall()
+        closed = 0
+        for row in rows:
+            if str(row["dst_entity_id"]) not in keep_dst_ids:
+                self.close_edge(str(row["id"]), close_date)
+                closed += 1
+        return closed
 
     def list_from_entity(
         self,

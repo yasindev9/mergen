@@ -180,6 +180,7 @@ def test_sync_parse_idempotent_and_payload_keys(tmp_path: Path) -> None:
         since=date(2026, 6, 1),
         until=date(2026, 6, 10),
         fund_code="TST",
+        adapter_ids=["tr_tefas", "tr_evds"],
         env_path=env_file,
         transport=transport,
     )
@@ -196,6 +197,7 @@ def test_sync_parse_idempotent_and_payload_keys(tmp_path: Path) -> None:
         since=date(2026, 6, 1),
         until=date(2026, 6, 10),
         fund_code="TST",
+        adapter_ids=["tr_tefas", "tr_evds"],
         env_path=env_file,
         transport=transport,
     )
@@ -255,6 +257,7 @@ def test_sync_adapter_isolation_and_bad_raw_rejection(tmp_path: Path) -> None:
         since=date(2026, 6, 1),
         until=date(2026, 6, 10),
         fund_code="TST",
+        adapter_ids=["tr_tefas", "tr_evds"],
         env_path=tmp_path / "missing.env",
         transport=_mock_transport(captured),
     )

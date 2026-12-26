@@ -50,7 +50,9 @@ def _select_records(
         collected.extend(
             raw_repo.list_by_status(status, adapter_id=adapter_id, limit=conn_sql_limit)
         )
-    collected.sort(key=lambda r: (r.fetched_at, r.id))
+    collected.sort(
+        key=lambda r: (r.effective_date or r.published_at or "9999-12-31", r.fetched_at, r.id)
+    )
     return collected
 
 
@@ -69,7 +71,7 @@ def run_parse(
 
     adapters = {
         a.manifest.id: a
-        for a in load_enabled_adapters(adapter_ids or ["tr_tefas", "tr_evds", "tr_spk"])
+        for a in load_enabled_adapters(adapter_ids or ["tr_tefas", "tr_evds", "tr_spk", "tr_kap"])
     }
     conn = open_write_connection(paths.db_path)
     try:
@@ -109,6 +111,9 @@ def run_parse(
                 records.extend(_select_records(raw_repo, adapter_id=aid, reparse=reparse))
         else:
             records = _select_records(raw_repo, adapter_id=None, reparse=reparse)
+        records.sort(
+            key=lambda r: (r.effective_date or r.published_at or "9999-12-31", r.fetched_at, r.id)
+        )
 
         summary.total_considered = len(records)
         for raw in records:
@@ -134,6 +139,18 @@ def run_parse(
                     evt_repo.upsert(event)
                 for edge in batch.edges:
                     edg_repo.upsert(edge)
+                if batch.snapshot_src_entity_id and batch.snapshot_date:
+                    keep_ids = {
+                        e.dst_entity_id
+                        for e in batch.edges
+                        if e.relation_type == "HOLDS" and e.source_scope == "snapshot"
+                    }
+                    edg_repo.close_missing_snapshot_edges(
+                        batch.snapshot_src_entity_id,
+                        "HOLDS",
+                        batch.snapshot_date,
+                        keep_ids,
+                    )
                 if batch.observations:
                     summary.observations_inserted += obs_repo.upsert_many(batch.observations)
                 for evd in batch.evidence:

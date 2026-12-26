@@ -1,0 +1,202 @@
+"""PDF wrapper cleanup and text/coordinate OCR extraction for KAP PDR PDFs."""
+
+from __future__ import annotations
+
+import io
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+import numpy as np
+import pdfplumber
+
+from mergen.domain.errors import RecordValidationError
+
+_OCR_ENGINE: Any = None
+
+
+def _get_ocr_engine() -> Any:
+    """Lazily load and reuse the RapidOCR ONNX engine across pages and PDFs."""
+    global _OCR_ENGINE
+    if _OCR_ENGINE is None:
+        from rapidocr_onnxruntime import RapidOCR
+
+        _OCR_ENGINE = RapidOCR()
+    return _OCR_ENGINE
+
+
+@dataclass(frozen=True)
+class OcrCell:
+    """Single recognized text fragment with horizontal position ratio in [0, 1]."""
+
+    x_ratio: float
+    text: str
+    score: float
+
+
+@dataclass(frozen=True)
+class OcrRow:
+    """Text cells grouped onto a single horizontal row."""
+
+    page: int
+    y_ratio: float
+    cells: tuple[OcrCell, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "page": self.page,
+            "y_ratio": round(self.y_ratio, 4),
+            "cells": [
+                {"x": round(c.x_ratio, 4), "t": c.text, "s": round(c.score, 3)}
+                for c in self.cells
+            ],
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> OcrRow:
+        cells = tuple(
+            OcrCell(x_ratio=float(c["x"]), text=str(c["t"]), score=float(c.get("s", 1.0)))
+            for c in (data.get("cells") or [])
+        )
+        return cls(page=int(data["page"]), y_ratio=float(data.get("y_ratio", 0.0)), cells=cells)
+
+
+def strip_java_pdf_wrapper(data: bytes) -> bytes:
+    """Extract clean PDF bytes from KAP's Java-serialized `byte[]` download response."""
+    start = data.find(b"%PDF-")
+    if start == -1:
+        raise RecordValidationError("İndirilen KAP eki geçerli bir PDF içermiyor.")
+    eof = data.rfind(b"%%EOF")
+    if eof > start:
+        return data[start : eof + 5]
+    return data[start:]
+
+
+def _extract_digital_rows(pdf_bytes: bytes) -> tuple[int, list[OcrRow]]:
+    """Try native text extraction first so digital PDFs bypass OCR entirely."""
+    rows: list[OcrRow] = []
+    total_chars = 0
+    with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
+        page_count = len(pdf.pages)
+        for p_idx, page in enumerate(pdf.pages, start=1):
+            text = page.extract_text() or ""
+            total_chars += len(text.strip())
+            words = page.extract_words(keep_blank_chars=False, use_text_flow=False) or []
+            if not words:
+                continue
+            width = float(page.width) or 1.0
+            height = float(page.height) or 1.0
+            grouped: list[tuple[float, list[OcrCell]]] = []
+            for w in sorted(words, key=lambda item: (float(item["top"]), float(item["x0"]))):
+                cy = (float(w["top"]) + float(w["bottom"])) / 2.0
+                cell = OcrCell(x_ratio=float(w["x0"]) / width, text=str(w["text"]), score=1.0)
+                if grouped and abs(cy - grouped[-1][0]) <= 6.0:
+                    grouped[-1][1].append(cell)
+                else:
+                    grouped.append((cy, [cell]))
+            for cy, cells in grouped:
+                rows.append(
+                    OcrRow(
+                        page=p_idx,
+                        y_ratio=cy / height,
+                        cells=tuple(sorted(cells, key=lambda c: c.x_ratio)),
+                    )
+                )
+    if total_chars < 150:
+        return page_count, []
+    return page_count, rows
+
+
+def _extract_ocr_rows(
+    pdf_bytes: bytes,
+    *,
+    scale: float = 2.0,
+    on_progress: Callable[[str], None] | None = None,
+) -> tuple[int, list[OcrRow]]:
+    """Render each page with pypdfium2 and run local rapidocr-onnxruntime."""
+    try:
+        import pypdfium2 as pdfium
+
+        engine = _get_ocr_engine()
+    except ImportError as exc:
+        raise RecordValidationError(
+            "Görsel PDR PDF'i için `[parse-ocr]` (rapidocr-onnxruntime) kurulu olmalıdır."
+        ) from exc
+
+    doc = pdfium.PdfDocument(pdf_bytes)
+    try:
+        page_count = len(doc)
+        rows: list[OcrRow] = []
+        # Most KAP PDR PDFs start Section III on page 2; scan from page 2 first to save time,
+        # falling back to page 1 only if Section III was not found.
+        order = list(range(1, page_count)) + [0] if page_count > 1 else [0]
+        found_section_iii = False
+        for p_idx in order:
+            if p_idx == 0 and found_section_iii:
+                continue
+            if on_progress:
+                on_progress(f"OCR sayfa {p_idx + 1}/{page_count}")
+            page = doc[p_idx]
+            bitmap = page.render(scale=scale)
+            img = np.array(bitmap.to_pil())
+            height, width = img.shape[0], img.shape[1]
+            result, _ = engine(img)
+
+            items: list[tuple[float, float, str, float]] = []
+            for box, text, score in result or []:
+                xs = [float(pt[0]) for pt in box]
+                ys = [float(pt[1]) for pt in box]
+                items.append((sum(ys) / 4.0, min(xs), str(text).strip(), float(score)))
+            items.sort(key=lambda t: (t[0], t[1]))
+
+            y_tol = max(10.0, height * 0.0085)
+            grouped: list[tuple[float, list[OcrCell]]] = []
+            for cy, x_min, text, score in items:
+                if not text:
+                    continue
+                cell = OcrCell(x_ratio=x_min / width, text=text, score=score)
+                if grouped and abs(cy - grouped[-1][0]) <= y_tol:
+                    grouped[-1][1].append(cell)
+                else:
+                    grouped.append((cy, [cell]))
+
+            page_rows: list[OcrRow] = []
+            hit_section_iv = False
+            for cy, cells in grouped:
+                sorted_cells = tuple(sorted(cells, key=lambda c: c.x_ratio))
+                joined = " ".join(c.text for c in sorted_cells).upper()
+                joined_compact = joined.replace(" ", "")
+                if (
+                    "III-FON" in joined_compact
+                    or "PORTFOYDEGERITABLOSU" in joined_compact
+                    or "A.PAY" in joined_compact
+                ):
+                    found_section_iii = True
+                if found_section_iii and (
+                    "IV-FON" in joined_compact
+                    or "1V-FON" in joined_compact
+                    or "TOPLAMDEGERTABLOSU" in joined_compact
+                    or "FONTOPLAMDEGER" in joined_compact
+                ):
+                    hit_section_iv = True
+                page_rows.append(OcrRow(page=p_idx + 1, y_ratio=cy / height, cells=sorted_cells))
+
+            rows.extend(page_rows)
+            if hit_section_iv:
+                break
+        return page_count, rows
+    finally:
+        doc.close()
+
+
+def extract_pdr_rows(
+    pdf_bytes: bytes,
+    *,
+    on_progress: Callable[[str], None] | None = None,
+) -> tuple[str, int, list[OcrRow]]:
+    """Extract positioned rows using native text first, falling back to local OCR."""
+    page_count, digital_rows = _extract_digital_rows(pdf_bytes)
+    if digital_rows:
+        return "pdfplumber", page_count, digital_rows
+    ocr_pages, ocr_rows = _extract_ocr_rows(pdf_bytes, on_progress=on_progress)
+    return "rapidocr", ocr_pages, ocr_rows
