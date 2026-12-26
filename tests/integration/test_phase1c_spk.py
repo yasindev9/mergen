@@ -118,6 +118,7 @@ def test_spk_sync_parse_idempotent_and_fts(
         return fake_pdfs[pdf_bytes]
 
     monkeypatch.setattr(spk_mod, "extract_pdf_text", fake_extract)
+    monkeypatch.setattr(spk_mod, "extract_spk_tables", lambda _pdf: [])
 
     def handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)

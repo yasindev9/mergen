@@ -18,6 +18,12 @@ from selectolax.lexbor import LexborHTMLParser
 
 from mergen.adapters.base import AdapterManifest, ParsedBatch
 from mergen.adapters.http import PoliteHttpClient
+from mergen.adapters.tr.spk.tables import (
+    SpkTable,
+    classify_table_schema,
+    extract_spk_tables,
+    format_spk_table_row,
+)
 from mergen.domain.errors import RecordValidationError
 from mergen.domain.ids import compute_content_hash
 from mergen.domain.models import Entity, Event, EventType, Evidence, RawRecord, utc_now_iso
@@ -288,6 +294,7 @@ class SpkAdapter:
                             continue
 
                         page_count, extracted_text = extract_pdf_text(pdf_resp.content)
+                        tables = extract_spk_tables(pdf_resp.content)
                         header = parse_bulletin_header(extracted_text)
                         if header is None:
                             bulletin_no = f"{year}/{num}"
@@ -313,6 +320,7 @@ class SpkAdapter:
                                 "page_count": page_count,
                                 "pdf_sha256": compute_content_hash(pdf_resp.content),
                                 "text": extracted_text,
+                                "tables": [tbl.to_dict() for tbl in tables],
                             },
                             ensure_ascii=False,
                             sort_keys=True,
@@ -389,5 +397,48 @@ class SpkAdapter:
             batch.events.append(event)
             batch.evidence.append(evidence)
             batch.evidence_links.append(("event", event.id, evidence.id))
+
+        # Structured per-row events for standard SPK tables (zero cross-row contamination).
+        raw_tables = data.get("tables") or []
+        for t_idx, t_dict in enumerate(raw_tables):
+            if not isinstance(t_dict, dict):
+                continue
+            tbl = SpkTable.from_dict(t_dict)
+            schema = classify_table_schema(tbl.headers)
+            if schema == "generic_table":
+                continue
+            for r_idx, row in enumerate(tbl.rows):
+                ev_type_raw, heading, expert_sum, labeled = format_spk_table_row(tbl.headers, row)
+                if not labeled.strip():
+                    continue
+                ev_type: EventType = (
+                    "regulatory_decision"
+                    if ev_type_raw == "regulatory_decision"
+                    else "bulletin_item"
+                )
+                row_hash = compute_content_hash(labeled)
+                row_event = Event.create(
+                    event_type=ev_type,
+                    title=f"SPK {bulletin_no} · [TABLO] {heading}"[:180],
+                    summary=expert_sum[:360],
+                    primary_entity_id=spk_entity.id,
+                    effective_date=published_at,
+                    published_at=published_at,
+                    fetched_at=raw.fetched_at,
+                    raw_record_id=raw.id,
+                    adapter_id=raw.adapter_id,
+                    source_record_id=f"{raw.source_record_id}:tbl:{t_idx}:{r_idx}",
+                    content_hash=row_hash,
+                )
+                row_evd = Evidence.create(
+                    adapter_id=raw.adapter_id,
+                    source_url=raw.source_url,
+                    published_at=published_at,
+                    fetched_at=raw.fetched_at,
+                    raw_excerpt=labeled[:_MAX_EXCERPT_LEN],
+                )
+                batch.events.append(row_event)
+                batch.evidence.append(row_evd)
+                batch.evidence_links.append(("event", row_event.id, row_evd.id))
 
         return batch

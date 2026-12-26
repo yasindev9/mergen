@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+from mergen.adapters.tr.spk.tables import (
+    _normalize_headers_and_rows,
+    classify_table_schema,
+    format_spk_table_row,
+)
 from mergen.analysis import (
     ChainNode,
     ChainTarget,
@@ -307,4 +312,257 @@ def test_pre_first_snapshot_sentence_abbrs_table_and_bulletin_grouping() -> None
     assert compacted[0].ref_ids == ("SPK-01", "SPK-02")
     assert "B.1 Suç Duyuruları" in compacted[0].title and "B.2 Tedbirler" in compacted[0].title
     assert compacted[0].snippet == "daha uzun ve tam cümle."
+
+
+def test_spk_table_normalization_math_guard_and_precedence() -> None:
+    # 1) Multi-row spanning header (`Bedelsiz Sermaye Artırımı` -> İç Kaynak / Kâr Payı)
+    #    plus disjoint pdfplumber border jitter (row 1 puts value in col 4, row 2 in col 5).
+    raw_eq = [
+        [
+            "Ortaklık",
+            "Mevcut\nSermaye",
+            "Yeni\nSermaye",
+            "Bedelli\nSermaye\nArtırımı",
+            "",
+            "Bedelsiz Sermaye Artırımı",
+            None,
+            None,
+            "Satış Türü",
+        ],
+        [None, None, None, None, "", "İç", "", "Kâr", None],
+        [None, None, None, None, None, "Kaynaklardan", None, "Payından", None],
+        [
+            "Örnek Mağaza AŞ",
+            "600.000.000",
+            "1.200.000.000",
+            "-",
+            "-",
+            "600.000.000",
+            "-",
+            None,
+            "-",
+        ],
+        [
+            "Kurgusal Sanayi AŞ",
+            "100.000.000",
+            "150.000.000",
+            "20.000.000",
+            "-",
+            None,
+            "-",
+            "30.000.000",
+            "Tahsisli",
+        ],
+    ]
+    # Note: row 4 puts `-` in col 4 and row 3 puts `600M` in col 5 -> disjoint merge!
+    eq_norm = _normalize_headers_and_rows(raw_eq)
+    assert eq_norm is not None
+    eq_headers, eq_rows = eq_norm
+    assert classify_table_schema(eq_headers) == "equity_issuance"
+    _, h1, s1, exc1 = format_spk_table_row(eq_headers, eq_rows[0])
+    assert "Örnek Mağaza" in h1
+    assert "Sermaye: 600M TL → 1,2 Mr TL" in s1
+    assert "Bedelsiz (İç Kaynak): +600M TL" in s1
+    assert "600.000.000" in exc1
+
+    _, _, s2, _ = format_spk_table_row(eq_headers, eq_rows[1])
+    assert "Sermaye: 100M TL → 150M TL" in s2
+    assert "Bedelli: +20M TL" in s2
+    assert "Bedelsiz (Kâr Payı): +30M TL" in s2
+    assert "Satış: Tahsisli" in s2
+
+    # Math mismatch must fall back safely to labeled excerpt (never invent a summary).
+    bad_row = {
+        "Ortaklık": "Bozuk AŞ",
+        "Mevcut Sermaye": "100.000.000",
+        "Yeni Sermaye": "999.000.000",
+        "Bedelli Sermaye Artırımı": "5.000.000",
+    }
+    _, _, s_bad, exc_bad = format_spk_table_row(tuple(bad_row.keys()), bad_row)
+    assert s_bad == exc_bad
+
+    # 2) Debt issuance preserves USD currency & Turkish `İ` lowercasing works cleanly.
+    debt_raw = [
+        ["İhraççı", "Türü", "", "Nominal", "Satış Türü"],
+        [None, None, None, "İhraç Tavanı", None],
+        [
+            "Kurgusal Kimya AŞ",
+            "Tahvil/Finansman Bonosu",
+            "500.000.000\nABD Doları",
+            None,
+            "Yurt Dışı",
+        ],
+    ]
+    d_norm = _normalize_headers_and_rows(debt_raw)
+    assert d_norm is not None
+    d_headers, d_rows = d_norm
+    assert classify_table_schema(d_headers) == "debt_issuance"
+    _, _, d_sum, _ = format_spk_table_row(d_headers, d_rows[0])
+    assert d_sum == "Tahvil/Finansman Bonosu · Tavan: 500M ABD Doları · Yurt Dışı"
+
+    # Sorted dict keys (as persisted in JSON) must NOT confuse `Satış Türü` with `Türü`
+    # nor `Eylemin Aykırılık...` with `İPC Uygulanmasına Neden Olan Eylem`.
+    sorted_debt = dict(sorted(d_rows[0].items()))
+    _, _, sd_sum, _ = format_spk_table_row(d_headers, sorted_debt)
+    assert sd_sum == "Tahvil/Finansman Bonosu · Tavan: 500M ABD Doları · Yurt Dışı"
+
+    sorted_ipc_row = {
+        "Eylemin Aykırılık Teşkil Ettiği Düzenleme": "",
+        "Verilen İPC Tutarı": "1.234.567",
+        "İPC Uygulanan Şahıs/Şirket": "Örnek AŞ",
+        "İPC Uygulanmasına Neden Olan Eylem": "İzahnamede eksik dava bilgisi",
+    }
+    _, _, s_ipc_sum, _ = format_spk_table_row(tuple(sorted_ipc_row.keys()), sorted_ipc_row)
+    assert "İPC: 1.234.567 TL" in s_ipc_sum
+    assert "İzahnamede eksik dava bilgisi" in s_ipc_sum
+
+    # Header containing bare `Fon` (`Kaynak Kuruluş/Fon Kullanıcı`) must stay a header row.
+    ks_table_raw = [
+        [
+            "İhraççı",
+            "Sermaye Piyasası Aracı Türü",
+            "Nominal İhraç Tavanı",
+            "Satış Türü",
+            "Kira Sertifikası ve VDMK İhraçlarında",
+            None,
+            None,
+        ],
+        [None, None, None, None, "Kurucu", None, "Kaynak Kuruluş/Fon Kullanıcı"],
+        [
+            "Örnek VKŞ",
+            "Kira Sertifikası",
+            "3.000.000.000",
+            "Tahsisli/Nitelikli Yatırımcı",
+            "Örnek Katılım Bankası AŞ",
+            None,
+            "Hayali Perakende AŞ",
+        ],
+    ]
+    ks_norm = _normalize_headers_and_rows(ks_table_raw)
+    assert ks_norm is not None
+    ks_n_headers, ks_n_rows = ks_norm
+    assert len(ks_n_rows) == 1
+    assert all("Sütun" not in h for h in ks_n_headers)
+    assert classify_table_schema(ks_n_headers) == "other_instrument"
+
+    # 3) Other instrument (Kira Sertifikası) surfaces founder + fund user.
+    ks_headers = (
+        "İhraççı",
+        "Kurucu",
+        "Fon Kullanıcısı",
+        "Sermaye Piyasası Aracı Türü",
+        "Nominal İhraç Tavanı",
+    )
+    ks_row = {
+        "İhraççı": "Örnek VKŞ",
+        "Kurucu": "Örnek Katılım Bankası AŞ",
+        "Fon Kullanıcısı": "Hayali Perakende AŞ",
+        "Sermaye Piyasası Aracı Türü": "Kira Sertifikası",
+        "Nominal İhraç Tavanı": "2.500.000.000",
+    }
+    assert classify_table_schema(ks_headers) == "other_instrument"
+    _, ks_head, ks_sum, _ = format_spk_table_row(ks_headers, ks_row)
+    assert "Hayali Perakende" in ks_head
+    assert "Tavan: 2,5 Mr TL" in ks_sum
+    assert "Kurucu: Örnek Katılım Bankası AŞ" in ks_sum
+
+    # 4) Admin fine forward-fills blank company cell & keeps exact kuruş TL.
+    ipc_raw = [
+        [
+            "İPC Uygulanan\nŞirket",
+            "İPC Uygulanmasına\nNeden Olan Eylem",
+            "Eylemin Aykırılık Teşkil\nEttiği Düzenleme",
+            "Verilen\nİPC Tutarı",
+        ],
+        ["Hayali Enerji AŞ", "Gecikmeli açıklama", "II-15.1 sayılı Tebliğ", "445.243,49"],
+        [None, "İkinci ihlal açıklaması", "III-48.1 sayılı Tebliğ", "155.567"],
+    ]
+    i_norm = _normalize_headers_and_rows(ipc_raw)
+    assert i_norm is not None
+    i_headers, i_rows = i_norm
+    assert classify_table_schema(i_headers) == "admin_fine"
+    et2, head2, sum2, _ = format_spk_table_row(i_headers, i_rows[1])
+    assert et2 == "regulatory_decision"
+    assert "Hayali Enerji AŞ" in head2
+    assert "İPC: 155.567 TL" in sum2
+
+    # 5) Event chain prefers structured `[TABLO]` rows over flattened table copies
+    #    in the same bulletin, preserves prose decisions, and keeps table rows separate.
+    fund = ChainTarget("f_tst", "TST", "ÖRNEK KATILIM FONU", is_fund=True)
+    comp = ChainTarget("c_mag", "ORNEK", "ÖRNEK MAĞAZA A.Ş.")
+    tbl_ev_1 = RawEventInput(
+        event_id="tbl_1",
+        entity_id=None,
+        event_type="bulletin_item",
+        effective_date="2026-08-01",
+        published_at="2026-08-01",
+        fetched_at="2026-12-26",
+        title="SPK 2026/50 · [TABLO] Pay İhracı / Sermaye Artırımı · Örnek Mağaza AŞ",
+        summary="Sermaye: 600M TL → 1,2 Mr TL · Bedelsiz (İç Kaynak): +600M TL",
+        source_url="https://spk.example/50.pdf",
+        raw_excerpt=(
+            "Ortaklık: Örnek Mağaza AŞ | Mevcut Sermaye: 600.000.000 | "
+            "Yeni Sermaye: 1.200.000.000"
+        ),
+    )
+    tbl_ev_2 = RawEventInput(
+        event_id="tbl_2",
+        entity_id=None,
+        event_type="bulletin_item",
+        effective_date="2026-08-01",
+        published_at="2026-08-01",
+        fetched_at="2026-12-26",
+        title="SPK 2026/50 · [TABLO] Borçlanma Aracı İhracı · Örnek Mağaza AŞ",
+        summary="Tahvil/Finansman Bonosu · Tavan: 5 Mr TL · Nitelikli Yatırımcı",
+        source_url="https://spk.example/50.pdf",
+        raw_excerpt=(
+            "İhraççı: Örnek Mağaza AŞ | Türü: Tahvil/Finansman Bonosu | "
+            "Nominal İhraç Tavanı: 5.000.000.000"
+        ),
+    )
+    flat_dup = RawEventInput(
+        event_id="flat_1",
+        entity_id=None,
+        event_type="bulletin_item",
+        effective_date="2026-08-01",
+        published_at="2026-08-01",
+        fetched_at="2026-12-26",
+        title="SPK 2026/50 · A.2 Halka Açık Ortaklıkların Pay İhraçları",
+        summary="Mevcut Sermaye Satış Türü Örnek Mağaza AŞ 600.000.000 Komşu Şirket 999.000.000",
+        source_url="https://spk.example/50.pdf",
+        raw_excerpt=(
+            "Mevcut Sermaye Satış Türü Örnek Mağaza AŞ 600.000.000 Komşu Şirket 999.000.000"
+        ),
+    )
+    prose_ev = RawEventInput(
+        event_id="prose_1",
+        entity_id=None,
+        event_type="bulletin_item",
+        effective_date="2026-08-01",
+        published_at="2026-08-01",
+        fetched_at="2026-12-26",
+        title="SPK 2026/50 · D.1 Diğer Duyurular",
+        summary="Örnek Mağaza AŞ esas sözleşme tadili uygun görüldü.",
+        source_url="https://spk.example/50.pdf",
+        raw_excerpt="Örnek Mağaza AŞ esas sözleşme tadili uygun görüldü.",
+    )
+    chains, _ = build_event_chains(
+        fund_target=fund,
+        companies=[comp],
+        snapshot_diffs=[],
+        latest_holdings={},
+        disclosures=[],
+        spk_events=[flat_dup, tbl_ev_1, tbl_ev_2, prose_ev],
+    )
+    c_nodes = compact_chain_nodes(next(c for c in chains if c.ticker == "ORNEK").nodes)
+    assert len(c_nodes) == 3  # both table rows + prose decision kept; flat_dup suppressed!
+    titles = [n.title for n in c_nodes]
+    assert all("[TABLO]" not in t for t in titles)
+    assert any("Pay İhracı" in t for t in titles)
+    assert any("Borçlanma" in t for t in titles)
+    assert any("D.1 Diğer Duyurular" in t for t in titles)
+    snippets = [n.snippet or "" for n in c_nodes]
+    assert any("Bedelsiz (İç Kaynak): +600M TL" in s for s in snippets)
+    assert any("Tavan: 5 Mr TL" in s for s in snippets)
+    assert all("Komşu Şirket" not in s for s in snippets)
 

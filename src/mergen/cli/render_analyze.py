@@ -444,7 +444,7 @@ def render_rich(
                 else:
                     badge = "[dim]? SPK aday[/dim]"
 
-                title_limit = 160 if n.repeat_count > 1 else 96
+                title_limit = 160 if n.repeat_count > 1 else (120 if n.is_table_row else 96)
                 item_node = branch.add(
                     f"{n.date}  {badge}  {escape(n.title[:title_limit])}{ref_tag}"
                 )

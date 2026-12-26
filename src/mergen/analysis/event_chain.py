@@ -43,16 +43,25 @@ _TR_TRANS = str.maketrans(
 _NON_ALNUM_RE = re.compile(r"[^A-Z0-9]+")
 _LEADING_DATE_RE = re.compile(r"^\s*\d{2}[./]\d{2}[./]\d{4}\s*(?:tarihli\s+)?", re.IGNORECASE)
 _BULLETIN_TITLE_RE = re.compile(r"^(SPK\s+\d{4}/\d+)\s*·\s*(.+)$")
+_TABLE_TITLE_MARKER = " · [TABLO] "
 _COMMON_ABBR_TAILS = frozenset({"A", "T", "II", "V", "VB", "VS", "NO", "BKZ", "BKNZ", "SK", "MD"})
 _TABLE_HEADER_MARKERS = (
     "NOMINAL",
     "IHRAC TAVANI",
     "MEVCUT SERMAYE",
+    "BEDELSIZ SERMAYE",
+    "MEVCUT YENI SATIS",
+    "ORTAKLIK SERMAYE",
+    "HALKA ACIK ORTAKLIKLARIN PAY",
     "KAYNAK KURULUS",
+    "KIRA SERTIFIKASI",
+    "VDMK",
     "DEVRALAN",
     "DEVREDILEN",
     "FONUN UNVANI",
     "SATIS TURU",
+    "IPC UYGULANAN",
+    "VERILEN IPC",
 )
 _SANCTION_KEYWORDS = (
     "SUC DUYUR",
@@ -248,6 +257,7 @@ class ChainNode:
     delta_pts: float | None = None
     repeat_count: int = 1
     ref_ids: tuple[str, ...] = ()
+    is_table_row: bool = False
 
 
 @dataclass(frozen=True)
@@ -663,7 +673,7 @@ def compact_chain_nodes(nodes: tuple[ChainNode, ...]) -> tuple[ChainNode, ...]:
     spk_groups: dict[tuple[str, str, str | None], list[ChainNode]] = {}
 
     for node in oda_compacted:
-        if node.node_type != "spk_matched":
+        if node.node_type != "spk_matched" or node.is_table_row:
             result.append(node)
             continue
         m = _BULLETIN_TITLE_RE.match(node.title)
@@ -725,6 +735,19 @@ def compact_chain_nodes(nodes: tuple[ChainNode, ...]) -> tuple[ChainNode, ...]:
 
     result.sort(key=lambda n: (n.date, _NODE_ORDER[n.node_type], n.title))
     return tuple(result)
+
+
+def _is_structured_table_event(title: str) -> bool:
+    return _TABLE_TITLE_MARKER in title
+
+
+def _strip_table_marker(title: str) -> str:
+    return title.replace(_TABLE_TITLE_MARKER, " · ", 1)
+
+
+def _extract_bulletin_no(title: str) -> str | None:
+    m = _BULLETIN_TITLE_RE.match(title)
+    return m.group(1) if m is not None else None
 
 
 def _in_window(
@@ -851,16 +874,37 @@ def build_event_chains(
             )
         )
 
-    # 3) Smart-matched SPK bulletin / regulatory items with safe snippet + ownership context
+    # 3) Smart-matched SPK bulletin / regulatory items.
+    # Prefer structured per-row `[TABLO]` events over flattened-text copies from the same bulletin.
     all_targets = [fund_target, *companies]
     filtered_spk = [
         ev
         for ev in spk_events
         if _in_window(ev, window_start=window_start, window_end=window_end, as_of=as_of)
     ]
-    for ev in sorted(filtered_spk, key=lambda e: (e.published_at, e.event_id)):
-        blob = f"{ev.title}\n{ev.summary}\n{ev.raw_excerpt}"
+    ordered_spk = sorted(
+        filtered_spk,
+        key=lambda e: (
+            0 if _is_structured_table_event(e.title) else 1,
+            e.published_at,
+            e.event_id,
+        ),
+    )
+    matched_table_bulletins: set[tuple[str, str]] = set()
+    for ev in ordered_spk:
+        is_table_ev = _is_structured_table_event(ev.title)
+        clean_title = _strip_table_marker(ev.title) if is_table_ev else ev.title
+        bulletin_no = _extract_bulletin_no(clean_title)
+        blob = f"{clean_title}\n{ev.summary}\n{ev.raw_excerpt}"
+        raw_norm = normalize_tr_text(ev.raw_excerpt) if not is_table_ev else ""
+        is_flat_copy = (not is_table_ev) and _is_flattened_table(raw_norm)
         for target in all_targets:
+            if (
+                is_flat_copy
+                and bulletin_no is not None
+                and (target.entity_id, bulletin_no) in matched_table_bulletins
+            ):
+                continue
             match = match_spk_event_to_target(
                 event_text=blob,
                 target=target,
@@ -869,10 +913,15 @@ def build_event_chains(
             )
             if match is None:
                 continue
+            if is_table_ev and bulletin_no is not None and match.status == "matched":
+                matched_table_bulletins.add((target.entity_id, bulletin_no))
             ref_id = _register_source("SPK", ev)
             node_type = "spk_matched" if match.status == "matched" else "spk_review"
-            snippet_source = ev.raw_excerpt or ev.summary or ev.title
-            snippet = extract_context_snippet(snippet_source, target, max_chars=260)
+            if is_table_ev and ev.summary.strip():
+                snippet = ev.summary.strip()
+            else:
+                snippet_source = ev.raw_excerpt or ev.summary or clean_title
+                snippet = extract_context_snippet(snippet_source, target, max_chars=260)
             scope_label, context_note = _portfolio_context_note(
                 event_date=ev.effective_date or ev.published_at,
                 target=target,
@@ -887,15 +936,16 @@ def build_event_chains(
                     node_type=node_type,
                     date=ev.effective_date or ev.published_at,
                     published_at=ev.published_at,
-                    title=ev.title,
+                    title=clean_title,
                     summary=ev.summary,
                     ref_id=ref_id,
                     snippet=snippet,
                     portfolio_context=context_note,
                     scope_label=scope_label,
-                    is_sanction=_is_sanction_item(ev.title, snippet),
+                    is_sanction=_is_sanction_item(clean_title, snippet),
                     match_method=match.method,
                     match_score=match.score,
+                    is_table_row=is_table_ev,
                 )
             )
 
