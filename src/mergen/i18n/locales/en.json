@@ -125,9 +125,9 @@
   "analyze.bad_format": "Invalid output format: {fmt} (supported: rich, markdown, json)",
   "analyze.saved_file": "Report written to: {path}",
   "analyze.spinner": "Building analysis and event chains...",
-  "analyze.sec_signals": "5) Numeric Deviations, Event Windows & Relations",
-  "analyze.signals_anomalies": "Unusual Trading Days (MAD + ML Consensus)",
-  "analyze.signals_windows": "Event Windows (±{days} Trading Days · Calendar Only)",
-  "analyze.signals_graph": "Official Graph & Single-Item Co-Occurrences",
-  "analyze.signals_note": "Note: Deviations and co-occurrences are factual statistical summaries only; not causal claims or trading advice."
+  "analyze.sec_signals": "5) Unusual Days & Relations",
+  "analyze.signals_anomalies": "Unusual Trading Days",
+  "analyze.signals_windows": "Around SPK Events (±{days} Trading Days · Pre → Post)",
+  "analyze.signals_graph": "Co-Occurring Records",
+  "analyze.signals_note": "Pre→Post around event date · Spread = vs BIST 100 Total Return (calendar summary only)."
 }

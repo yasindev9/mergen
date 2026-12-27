@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 
+from rich import box
 from rich.console import Console
 from rich.markup import escape
 from rich.panel import Panel
@@ -79,8 +80,63 @@ def _fmt_money(val: float | None) -> str:
     if abs_val >= 1_000_000:
         return f"{sign}{abs_val / 1_000_000:.1f}M TL"
     if abs_val >= 1_000:
-        return f"{sign}{abs_val / 1_000:.1f}B TL"
+        return f"{sign}{abs_val / 1_000:.0f} bin TL"
     return f"{sign}{abs_val:.0f} TL"
+
+
+def _fmt_money_compact(val: float | None) -> str:
+    if val is None:
+        return "-"
+    abs_val = abs(val)
+    sign = "+" if val > 0 else ("-" if val < 0 else "")
+    if abs_val >= 1_000_000_000:
+        return f"{sign}{abs_val / 1_000_000_000:.1f}Mr"
+    if abs_val >= 1_000_000:
+        return f"{sign}{abs_val / 1_000_000:.1f}M"
+    if abs_val >= 100_000:
+        return f"{sign}{abs_val / 1_000_000:.1f}M"
+    if abs_val >= 1_000:
+        return f"{sign}{abs_val / 1_000:.0f}k"
+    return f"{sign}{abs_val:.0f}"
+
+
+def _clip_label(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    cut = text.rfind(" ", 0, limit)
+    if cut < limit // 2:
+        cut = limit
+    return text[:cut].rstrip(" ,;:-.") + "…"
+
+
+def _clean_co_title(title: str) -> str:
+    """Shorten raw SPK/KAP event titles into crisp plain-Turkish labels."""
+    clean = " ".join(title.split())
+    if " · " in clean:
+        parts = [p.strip() for p in clean.split(" · ")]
+        if parts[0].startswith("SPK ") and len(parts) >= 3:
+            return f"{parts[2]} ({parts[0]})"
+        if len(parts) == 2 and parts[0].isupper() and len(parts[0]) <= 6:
+            return f"{parts[1]} (KAP)"
+    return clean
+
+
+def _window_holding_tag(report: AnalyzeReport, entity_code: str, event_date: str) -> str:
+    for ch in report.event_chains:
+        if ch.ticker != entity_code:
+            continue
+        for n in ch.nodes:
+            if n.node_type == "spk_matched" and n.date == event_date and n.portfolio_context:
+                ctx = n.portfolio_context
+                if "çıkmıştı" in ctx:
+                    return "çıkmıştı"
+                if "portföyündeydi" in ctx:
+                    return "portföyde"
+                if "ekledi" in ctx:
+                    return "sonradan"
+                if "bilinmiyor" in ctx:
+                    return "bilinmiyor"
+    return "-"
 
 
 def _fmt_money_plain(val: float | None) -> str:
@@ -462,47 +518,84 @@ def render_rich(
         console.print(tree)
         console.print()
 
-    # 5) Numeric Deviations, Event Windows & Relations (Phase 3A/3B/3C)
+    # 5) Plain-Turkish Deviations, Event Windows & Relations (80-col safe!)
     has_phase3 = (
         report.stats is not None
         or report.graph is not None
         or report.ml_anomaly is not None
     )
     if has_phase3:
-        console.print(f"[bold cyan]{t('analyze.sec_signals')}[/bold cyan]")
+        panel_blocks: list[str] = []
 
-        # 5a) Unusual trading days (ML consensus + MAD overlap)
+        # 5a) Unusual trading days (consensus ML + MAD + daily baseline!)
         if report.ml_anomaly is not None:
             ml = report.ml_anomaly
             if ml.status == "ok" and ml.flagged_days:
-                an_tbl = Table(
-                    title=t("analyze.signals_anomalies"),
-                    show_header=True,
-                    header_style="bold",
+                # Include median daily baselines so readers immediately know what is "normal".
+                baseline_bits: list[str] = []
+                if report.stats is not None:
+                    for a in report.stats.daily_anomalies:
+                        if a.status == "ok" and a.median is not None:
+                            if a.metric_name == "daily_net_flow_try":
+                                baseline_bits.append(f"günlük akış {_fmt_money(a.median)}")
+                            elif a.metric_name == "daily_investor_delta":
+                                baseline_bits.append(f"yatırımcı {a.median:+.0f}/gün")
+                            elif a.metric_name == "daily_nav_return_pct":
+                                baseline_bits.append(f"getiri {a.median:+.2f}%/gün")
+                base_line = (
+                    f" ({', '.join(baseline_bits)})" if baseline_bits else ""
                 )
-                an_tbl.add_column("Tarih", no_wrap=True)
-                an_tbl.add_column("Yöntem", no_wrap=True)
-                an_tbl.add_column("Öne Çıkan Sayısal Fark")
-                for pt in ml.flagged_days[:6]:
-                    methods: list[str] = []
-                    if pt.iforest_flag:
-                        methods.append("IF")
-                    if pt.lof_flag:
-                        methods.append("LOF")
-                    if pt.mad_overlap:
-                        methods.append("MAD")
-                    badge_color = "yellow" if pt.consensus == "both_models" else "dim"
-                    method_txt = f"[{badge_color}]{' + '.join(methods)}[/{badge_color}]"
-                    an_tbl.add_row(
-                        pt.effective_date,
-                        method_txt,
-                        escape(" · ".join(pt.drivers)),
+                panel_blocks.append(
+                    f"[bold]{t('analyze.signals_anomalies')}[/bold] "
+                    f"[dim]· {ml.days_analyzed} gün · olağan medyan{escape(base_line)}[/dim]"
+                )
+                top_days = [
+                    pt for pt in ml.flagged_days if pt.consensus == "both_models"
+                ][:5] or list(ml.flagged_days[:5])
+                for pt in top_days:
+                    votes = int(pt.iforest_flag) + int(pt.lof_flag) + int(pt.mad_overlap)
+                    tag = f"[yellow]{votes}/3[/yellow]" if votes == 3 else f"[dim]{votes}/3[/dim]"
+                    drivers_clean = " · ".join(pt.drivers).replace("B TL", " bin TL")
+                    panel_blocks.append(
+                        f"  {pt.effective_date}  {tag}  {escape(drivers_clean)}"
                     )
-                console.print(an_tbl)
             elif ml.status != "ok" and ml.reason:
-                console.print(f"  [dim]• ML: {escape(ml.reason)}[/dim]")
+                panel_blocks.append(f"[dim]• {escape(ml.reason)}[/dim]")
 
-        # 5b) Event windows (±N trading days around SPK sanction/decision dates)
+        # 5b) Official graph & single-item co-occurrences (crisp 1-line summary)
+        if report.graph is not None:
+            gr = report.graph
+            if panel_blocks:
+                panel_blocks.append("")
+            co_cnt = len(gr.co_occurrences)
+            panel_blocks.append(
+                f"[bold]{t('analyze.signals_graph')}[/bold] "
+                f"[dim]· {gr.edge_count} güncel bağ · {co_cnt} ortak kayıt[/dim]"
+            )
+            if gr.co_occurrences:
+                for pair in gr.co_occurrences[:5]:
+                    smp = pair.samples[0] if pair.samples else None
+                    desc = (
+                        f"{smp.event_date} · {_clip_label(_clean_co_title(smp.title), 43)}"
+                        if smp
+                        else ""
+                    )
+                    panel_blocks.append(
+                        f"  • [bold]{escape(pair.left_code)} ↔ {escape(pair.right_code)}[/bold] "
+                        f"[dim]{escape(desc)}[/dim]"
+                    )
+            else:
+                panel_blocks.append("  [dim]Aynı tekil maddede birlikte geçen çift yok.[/dim]")
+
+        console.print(
+            Panel(
+                "\n".join(panel_blocks),
+                title=t("analyze.sec_signals"),
+                border_style="cyan",
+            )
+        )
+
+        # 5c) Event windows (±N trading days) — designed to fit 80 cols with ZERO truncation!
         if report.stats is not None:
             ok_windows = [w for w in report.stats.event_windows if w.status == "ok"]
             if ok_windows:
@@ -510,26 +603,49 @@ def render_rich(
                     title=t("analyze.signals_windows", days=report.stats.window_days_used),
                     show_header=True,
                     header_style="bold",
+                    box=box.SIMPLE,
+                    pad_edge=False,
+                    padding=(0, 1),
                 )
-                win_tbl.add_column("Olay", style="cyan", no_wrap=True)
+                win_tbl.add_column("Kod", style="cyan", no_wrap=True)
                 win_tbl.add_column("Tarih", no_wrap=True)
-                win_tbl.add_column("Önceki Fiyat", justify="right", no_wrap=True)
-                win_tbl.add_column("Sonraki Fiyat", justify="right", no_wrap=True)
-                win_tbl.add_column("Net Akış (Önce → Sonra)", justify="right", no_wrap=True)
-                win_tbl.add_column("Yatırımcı", justify="right", no_wrap=True)
+                win_tbl.add_column("Durum", no_wrap=True)
+                win_tbl.add_column("Fon Ö→S", justify="right", no_wrap=True)
+                win_tbl.add_column("Fark", justify="right", no_wrap=True)
+                win_tbl.add_column("Akış", justify="right", no_wrap=True)
+                win_tbl.add_column("Yat.", justify="right", no_wrap=True, min_width=7)
                 for w in ok_windows[:6]:
+                    hold_tag = _window_holding_tag(report, w.entity_code, w.event_date)
+                    hold_cell = (
+                        f"[yellow]{hold_tag}[/yellow]"
+                        if hold_tag == "çıkmıştı"
+                        else f"[dim]{hold_tag}[/dim]"
+                    )
                     pre_p = (
-                        f"{w.pre_nav_return_pct:+.2f}%"
+                        f"{w.pre_nav_return_pct:+.1f}"
                         if w.pre_nav_return_pct is not None
                         else "-"
                     )
                     post_p = (
-                        f"{w.post_nav_return_pct:+.2f}%"
+                        f"{w.post_nav_return_pct:+.1f}"
                         if w.post_nav_return_pct is not None
                         else "-"
                     )
+                    pre_e_val = (
+                        0.0
+                        if (w.pre_excess_pct is not None and abs(w.pre_excess_pct) < 0.05)
+                        else w.pre_excess_pct
+                    )
+                    post_e_val = (
+                        0.0
+                        if (w.post_excess_pct is not None and abs(w.post_excess_pct) < 0.05)
+                        else w.post_excess_pct
+                    )
+                    pre_e = f"{pre_e_val:+.1f}" if pre_e_val is not None else "-"
+                    post_e = f"{post_e_val:+.1f}" if post_e_val is not None else "-"
                     flow_txt = (
-                        f"{_fmt_money(w.pre_net_flow_try)} → {_fmt_money(w.post_net_flow_try)}"
+                        f"{_fmt_money_compact(w.pre_net_flow_try)}→"
+                        f"{_fmt_money_compact(w.post_net_flow_try)}"
                     )
                     inv_pre = (
                         f"{w.pre_investor_delta:+.0f}"
@@ -543,29 +659,15 @@ def render_rich(
                     )
                     win_tbl.add_row(
                         escape(w.entity_code),
-                        w.event_date,
-                        pre_p,
-                        post_p,
+                        w.event_date[5:],
+                        hold_cell,
+                        f"{pre_p}→{post_p}%",
+                        f"{pre_e}→{post_e}p",
                         flow_txt,
-                        f"{inv_pre} → {inv_post}",
+                        f"{inv_pre}→{inv_post}",
                     )
                 console.print(win_tbl)
-
-        # 5c) Official graph & single-item co-occurrences
-        if report.graph is not None:
-            gr = report.graph
-            console.print(
-                f"  [dim]{t('analyze.signals_graph')}: "
-                f"{gr.node_count} düğüm · {gr.edge_count} resmî bağ[/dim]"
-            )
-            for pair in gr.co_occurrences[:6]:
-                smp = pair.samples[0] if pair.samples else None
-                tail = f" ({smp.event_date} · {escape(smp.title[:68])})" if smp else ""
-                console.print(
-                    f"  • [bold]{escape(pair.left_code)} ↔ {escape(pair.right_code)}[/bold] "
-                    f"({pair.event_count}x){tail}"
-                )
-        console.print(f"  [dim]{t('analyze.signals_note')}[/dim]")
+                console.print(f"  [dim]{t('analyze.signals_note')}[/dim]")
         console.print()
 
     # 6) Sources & neutral disclaimer
@@ -746,19 +848,30 @@ def render_markdown(
                         "",
                         f"### {t('analyze.signals_windows', days=report.stats.window_days_used)}",
                         "",
-                        "| Olay | Tarih | Önceki Fiyat | Sonraki Fiyat | Net Akış | Yatırımcı |",
-                        "| :--- | :--- | ---: | ---: | ---: | ---: |",
+                        "| Kod | Tarih | Durum | Fon Ö→S | BIST Fark Ö→S | Net Akış | Yatırımcı |",
+                        "| :--- | :--- | :--- | ---: | ---: | ---: | ---: |",
                     ]
                 )
                 for ev_w in ok_windows[:6]:
+                    hold_tag = _window_holding_tag(report, ev_w.entity_code, ev_w.event_date)
                     pre_p = (
-                        f"{ev_w.pre_nav_return_pct:+.2f}%"
+                        f"{ev_w.pre_nav_return_pct:+.1f}"
                         if ev_w.pre_nav_return_pct is not None
                         else "-"
                     )
                     post_p = (
-                        f"{ev_w.post_nav_return_pct:+.2f}%"
+                        f"{ev_w.post_nav_return_pct:+.1f}"
                         if ev_w.post_nav_return_pct is not None
+                        else "-"
+                    )
+                    pre_e = (
+                        f"{ev_w.pre_excess_pct:+.1f}"
+                        if ev_w.pre_excess_pct is not None
+                        else "-"
+                    )
+                    post_e = (
+                        f"{ev_w.post_excess_pct:+.1f}"
+                        if ev_w.post_excess_pct is not None
                         else "-"
                     )
                     inv_pre = (
@@ -772,10 +885,11 @@ def render_markdown(
                         else "-"
                     )
                     lines.append(
-                        f"| {ev_w.entity_code} | `{ev_w.event_date}` | {pre_p} | {post_p} | "
-                        f"{_fmt_money(ev_w.pre_net_flow_try)} → "
-                        f"{_fmt_money(ev_w.post_net_flow_try)} | "
-                        f"{inv_pre} → {inv_post} |"
+                        f"| {ev_w.entity_code} | `{ev_w.event_date}` | {hold_tag} | "
+                        f"{pre_p}→{post_p}% | {pre_e}→{post_e}p | "
+                        f"{_fmt_money_compact(ev_w.pre_net_flow_try)}→"
+                        f"{_fmt_money_compact(ev_w.post_net_flow_try)} | "
+                        f"{inv_pre}→{inv_post} |"
                     )
         if report.graph is not None:
             gr = report.graph
@@ -784,15 +898,16 @@ def render_markdown(
                     "",
                     f"### {t('analyze.signals_graph')}",
                     "",
-                    f"- Resmî graf: **{gr.node_count} düğüm · {gr.edge_count} bağ**",
+                    f"- Güncel resmî bağ: **{gr.edge_count}** · ortak kayıt: "
+                    f"**{len(gr.co_occurrences)}**",
                 ]
             )
             for pair in gr.co_occurrences[:6]:
                 smp = pair.samples[0] if pair.samples else None
-                tail = f" (`{smp.event_date}` · {smp.title})" if smp else ""
-                lines.append(
-                    f"- **{pair.left_code} ↔ {pair.right_code}** ({pair.event_count}x){tail}"
+                tail = (
+                    f" (`{smp.event_date}` · {_clean_co_title(smp.title)})" if smp else ""
                 )
+                lines.append(f"- **{pair.left_code} ↔ {pair.right_code}**{tail}")
         lines.extend(["", f"*{t('analyze.signals_note')}*"])
 
     lines.extend(["", "## 6. Kaynaklar", ""])

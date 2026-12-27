@@ -125,9 +125,9 @@
   "analyze.bad_format": "Geçersiz çıktı biçimi: {fmt} (desteklenen: rich, markdown, json)",
   "analyze.saved_file": "Rapor dosyaya kaydedildi: {path}",
   "analyze.spinner": "Analiz ve olay zincirleri hazırlanıyor...",
-  "analyze.sec_signals": "5) Sayısal Sapmalar, Olay Penceresi ve İlişki Özeti",
-  "analyze.signals_anomalies": "Sıra Dışı İş Günleri (MAD + ML Ortak İşaret)",
-  "analyze.signals_windows": "Olay Penceresi (±{days} İş Günü · Yalnızca Takvim Özeti)",
-  "analyze.signals_graph": "Resmî Bağ ve Tekil Madde Birlikte Geçme",
-  "analyze.signals_note": "Not: Sayısal sapmalar ve birlikte geçmeler yalnızca istatistiksel özettir; neden-sonuç veya al/sat sinyali değildir."
+  "analyze.sec_signals": "5) Olağan Dışı Günler ve İlişkiler",
+  "analyze.signals_anomalies": "Alışılmadık İş Günleri",
+  "analyze.signals_windows": "SPK Kararları Çevresi (±{days} İş Günü · Önce → Sonra)",
+  "analyze.signals_graph": "Ortak Geçen Kayıtlar",
+  "analyze.signals_note": "Ö→S = olay öncesi → sonrası · Fark = BIST 100 Getiri'ye göre fark (yalnızca takvim özeti)."
 }
