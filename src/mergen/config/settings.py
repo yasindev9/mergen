@@ -38,6 +38,7 @@ default_benchmark_lag = 1
 equity_fund_min_weight_pct = 40.0
 rolling_beta_window_days = 60
 zscore_mad_threshold = 2.5
+event_window_days = 5
 
 [matching]
 auto_merge_threshold = 0.94
