@@ -42,6 +42,13 @@ from mergen.analysis.graph_signals import (
     find_shortest_official_path,
     find_single_item_co_occurrences,
 )
+from mergen.analysis.ml_anomaly import (
+    DailyMlRow,
+    MlAnomalyPoint,
+    MlAnomalyReport,
+    build_daily_feature_matrix,
+    detect_multivariate_anomalies,
+)
 from mergen.analysis.portfolio_diff import (
     HoldingChange,
     HoldingPosition,
@@ -73,6 +80,7 @@ __all__ = [
     "CitationSource",
     "CoOccurrencePair",
     "CoOccurrenceSample",
+    "DailyMlRow",
     "DailySignalPoint",
     "DateWindow",
     "EntityEventChain",
@@ -86,6 +94,8 @@ __all__ = [
     "GraphSignalsReport",
     "HoldingChange",
     "HoldingPosition",
+    "MlAnomalyPoint",
+    "MlAnomalyReport",
     "NetFlowSummary",
     "PeriodMetricSummary",
     "PortfolioSnapshot",
@@ -96,6 +106,7 @@ __all__ = [
     "SpkMatch",
     "StatsSignalsReport",
     "TimePoint",
+    "build_daily_feature_matrix",
     "build_event_chains",
     "build_official_graph",
     "collapse_repeated_disclosures",
@@ -112,6 +123,7 @@ __all__ = [
     "compute_mad_zscores",
     "compute_stats_signals",
     "detect_fund_profile",
+    "detect_multivariate_anomalies",
     "diff_all_snapshots",
     "diff_snapshots",
     "estimate_net_flow",

@@ -118,11 +118,16 @@
   "analyze.col_prev_curr": "Önceki → Yeni",
   "analyze.col_delta": "Fark",
   "analyze.sec_chains": "4) Olaylar ve Portföy Bağlantısı (KAP · SPK)",
-  "analyze.sec_sources": "5) Kaynaklar",
+  "analyze.sec_sources": "6) Kaynaklar",
   "analyze.col_published": "Yayın",
   "analyze.saved_note": "{count} özet gösterge güncellendi",
   "analyze.neutral_disclaimer": "Not: Çıktılar yalnızca doğrulanabilir kamusal kayıtlar ve sayısal özetlerdir; yatırım tavsiyesi değildir.",
   "analyze.bad_format": "Geçersiz çıktı biçimi: {fmt} (desteklenen: rich, markdown, json)",
   "analyze.saved_file": "Rapor dosyaya kaydedildi: {path}",
-  "analyze.spinner": "Analiz ve olay zincirleri hazırlanıyor..."
+  "analyze.spinner": "Analiz ve olay zincirleri hazırlanıyor...",
+  "analyze.sec_signals": "5) Sayısal Sapmalar, Olay Penceresi ve İlişki Özeti",
+  "analyze.signals_anomalies": "Sıra Dışı İş Günleri (MAD + ML Ortak İşaret)",
+  "analyze.signals_windows": "Olay Penceresi (±{days} İş Günü · Yalnızca Takvim Özeti)",
+  "analyze.signals_graph": "Resmî Bağ ve Tekil Madde Birlikte Geçme",
+  "analyze.signals_note": "Not: Sayısal sapmalar ve birlikte geçmeler yalnızca istatistiksel özettir; neden-sonuç veya al/sat sinyali değildir."
 }

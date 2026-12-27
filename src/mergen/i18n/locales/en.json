@@ -118,11 +118,16 @@
   "analyze.col_prev_curr": "Prev → Curr",
   "analyze.col_delta": "Delta",
   "analyze.sec_chains": "4) Events & Portfolio Context (KAP · SPK)",
-  "analyze.sec_sources": "5) Sources",
+  "analyze.sec_sources": "6) Sources",
   "analyze.col_published": "Published",
   "analyze.saved_note": "{count} summary metrics updated",
   "analyze.neutral_disclaimer": "Note: Output reflects verifiable public records and numeric summaries only; not investment advice.",
   "analyze.bad_format": "Invalid output format: {fmt} (supported: rich, markdown, json)",
   "analyze.saved_file": "Report written to: {path}",
-  "analyze.spinner": "Building analysis and event chains..."
+  "analyze.spinner": "Building analysis and event chains...",
+  "analyze.sec_signals": "5) Numeric Deviations, Event Windows & Relations",
+  "analyze.signals_anomalies": "Unusual Trading Days (MAD + ML Consensus)",
+  "analyze.signals_windows": "Event Windows (±{days} Trading Days · Calendar Only)",
+  "analyze.signals_graph": "Official Graph & Single-Item Co-Occurrences",
+  "analyze.signals_note": "Note: Deviations and co-occurrences are factual statistical summaries only; not causal claims or trading advice."
 }

@@ -15,14 +15,23 @@ from mergen.analysis import (
     CitationSource,
     DateWindow,
     EntityEventChain,
+    EntityLabel,
+    EventWindowRequest,
     FundMetricsReport,
+    GraphEdgeInput,
+    GraphSignalsReport,
     HoldingPosition,
+    MlAnomalyReport,
     PortfolioSnapshot,
     RawEventInput,
     SnapshotDiff,
+    StatsSignalsReport,
     TimePoint,
     build_event_chains,
     compute_fund_metrics,
+    compute_graph_signals,
+    compute_stats_signals,
+    detect_multivariate_anomalies,
     diff_all_snapshots,
     resolve_window,
 )
@@ -70,6 +79,9 @@ class AnalyzeReport:
     highlights: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
     metrics_saved: int = 0
+    stats: StatsSignalsReport | None = None
+    graph: GraphSignalsReport | None = None
+    ml_anomaly: MlAnomalyReport | None = None
 
 
 def _load_analysis_config(config_path: Path) -> dict[str, float]:
@@ -77,6 +89,11 @@ def _load_analysis_config(config_path: Path) -> dict[str, float]:
         "default_benchmark_lag": 1.0,
         "equity_fund_min_weight_pct": 40.0,
         "rolling_beta_window_days": 60.0,
+        "zscore_mad_threshold": 2.5,
+        "event_window_days": 5.0,
+        "ml_min_days": 40.0,
+        "ml_contamination": 0.05,
+        "ml_random_state": 42.0,
         "auto_merge_threshold": 88.0,
         "review_threshold": 78.0,
     }
@@ -88,12 +105,18 @@ def _load_analysis_config(config_path: Path) -> dict[str, float]:
         return defaults
     a_cfg = parsed.get("analysis") or {}
     if isinstance(a_cfg, dict):
-        if "default_benchmark_lag" in a_cfg:
-            defaults["default_benchmark_lag"] = float(a_cfg["default_benchmark_lag"])
-        if "equity_fund_min_weight_pct" in a_cfg:
-            defaults["equity_fund_min_weight_pct"] = float(a_cfg["equity_fund_min_weight_pct"])
-        if "rolling_beta_window_days" in a_cfg:
-            defaults["rolling_beta_window_days"] = float(a_cfg["rolling_beta_window_days"])
+        for key in (
+            "default_benchmark_lag",
+            "equity_fund_min_weight_pct",
+            "rolling_beta_window_days",
+            "zscore_mad_threshold",
+            "event_window_days",
+            "ml_min_days",
+            "ml_contamination",
+            "ml_random_state",
+        ):
+            if key in a_cfg:
+                defaults[key] = float(a_cfg[key])
     return defaults
 
 
@@ -171,24 +194,48 @@ def _persist_derived_metrics(
             sort_keys=True,
         )
 
-        items: list[tuple[str, str, float | None, str | None, str | None, str]] = [
-            ("nav_return_pct", "ok", report.metrics.nav.pct_change, None, None, "period_return"),
-            ("aum_return_pct", "ok", report.metrics.aum.pct_change, None, None, "period_return"),
+        items: list[
+            tuple[str, str, float | None, str | None, str | None, str | None, str, str | None]
+        ] = [
+            (
+                "nav_return_pct",
+                "ok",
+                report.metrics.nav.pct_change,
+                None,
+                None,
+                None,
+                "period_return",
+                None,
+            ),
+            (
+                "aum_return_pct",
+                "ok",
+                report.metrics.aum.pct_change,
+                None,
+                None,
+                None,
+                "period_return",
+                None,
+            ),
             (
                 "investor_growth_pct",
                 "ok",
                 report.metrics.investors.pct_change,
                 None,
                 None,
+                None,
                 "period_return",
+                None,
             ),
             (
                 "estimated_net_flow_try",
                 report.metrics.net_flow.status,
                 report.metrics.net_flow.total_flow_try,
+                None,
                 report.metrics.net_flow.reason,
                 None,
                 "aum_delta_minus_price_effect",
+                None,
             ),
         ]
         for bm in report.metrics.benchmarks:
@@ -198,9 +245,11 @@ def _persist_derived_metrics(
                     f"benchmark_corr_lag1_{suffix}",
                     bm.status,
                     bm.corr_lag1,
+                    None,
                     bm.reason,
                     bm.suggested_alt,
                     f"pearson_lag{bm.lag_days}",
+                    None,
                 )
             )
             items.append(
@@ -208,9 +257,11 @@ def _persist_derived_metrics(
                     f"benchmark_beta_lag1_{suffix}",
                     bm.status,
                     bm.rolling_beta,
+                    None,
                     bm.reason,
                     bm.suggested_alt,
                     f"rolling_beta_{bm.beta_window_days}d_lag{bm.lag_days}",
+                    None,
                 )
             )
         if report.overall_diff is not None:
@@ -221,7 +272,9 @@ def _persist_derived_metrics(
                     report.overall_diff.hhi_curr,
                     None,
                     None,
+                    None,
                     "hhi_normalized",
+                    None,
                 )
             )
             items.append(
@@ -231,13 +284,156 @@ def _persist_derived_metrics(
                     report.overall_diff.top5_weight_pct,
                     None,
                     None,
+                    None,
                     "top5_sum_pct",
+                    None,
+                )
+            )
+        if report.stats is not None:
+            unique_mad_dates = {
+                pt.effective_date
+                for s in report.stats.daily_anomalies
+                for pt in s.flagged_points
+            }
+            items.append(
+                (
+                    "stats_mad_flagged_days",
+                    "ok",
+                    float(len(unique_mad_dates)),
+                    json.dumps(sorted(unique_mad_dates)[:20], ensure_ascii=False),
+                    None,
+                    None,
+                    f"modified_zscore_mad_t{report.stats.threshold_used}",
+                    None,
+                )
+            )
+            items.append(
+                (
+                    "stats_event_windows_count",
+                    "ok",
+                    float(sum(1 for w in report.stats.event_windows if w.status == "ok")),
+                    json.dumps(
+                        [
+                            {
+                                "entity": w.entity_code,
+                                "date": w.event_date,
+                                "pre_pct": w.pre_nav_return_pct,
+                                "post_pct": w.post_nav_return_pct,
+                            }
+                            for w in report.stats.event_windows
+                            if w.status == "ok"
+                        ],
+                        ensure_ascii=False,
+                    ),
+                    None,
+                    None,
+                    f"event_window_pm{report.stats.window_days_used}d",
+                    None,
+                )
+            )
+        if report.graph is not None:
+            items.append(
+                (
+                    "graph_official_nodes",
+                    "ok",
+                    float(report.graph.node_count),
+                    None,
+                    None,
+                    None,
+                    "networkx_official_edges",
+                    None,
+                )
+            )
+            items.append(
+                (
+                    "graph_official_edges",
+                    "ok",
+                    float(report.graph.edge_count),
+                    None,
+                    None,
+                    None,
+                    "networkx_official_edges",
+                    None,
+                )
+            )
+            items.append(
+                (
+                    "graph_co_occurrence_pairs",
+                    "ok",
+                    float(len(report.graph.co_occurrences)),
+                    json.dumps(
+                        [
+                            {
+                                "left": p.left_code,
+                                "right": p.right_code,
+                                "count": p.event_count,
+                            }
+                            for p in report.graph.co_occurrences[:15]
+                        ],
+                        ensure_ascii=False,
+                    ),
+                    None,
+                    None,
+                    "single_item_co_occurrence",
+                    None,
+                )
+            )
+        if report.ml_anomaly is not None:
+            ml_params = json.dumps(
+                {
+                    "features": list(report.ml_anomaly.features_used),
+                    "contamination": report.ml_anomaly.contamination,
+                    "random_state": report.ml_anomaly.random_state,
+                    "sklearn_version": report.ml_anomaly.sklearn_version,
+                },
+                ensure_ascii=False,
+                sort_keys=True,
+            )
+            items.append(
+                (
+                    "ml_anomaly_consensus_days",
+                    report.ml_anomaly.status,
+                    (
+                        float(report.ml_anomaly.both_models_count)
+                        if report.ml_anomaly.status == "ok"
+                        else None
+                    ),
+                    json.dumps(
+                        {
+                            "sklearn_version": report.ml_anomaly.sklearn_version,
+                            "random_state": report.ml_anomaly.random_state,
+                            "features": list(report.ml_anomaly.features_used),
+                            "flagged": [
+                                {
+                                    "date": d.effective_date,
+                                    "consensus": d.consensus,
+                                    "mad_overlap": d.mad_overlap,
+                                    "drivers": list(d.drivers),
+                                }
+                                for d in report.ml_anomaly.flagged_days
+                            ],
+                        },
+                        ensure_ascii=False,
+                    ),
+                    report.ml_anomaly.reason,
+                    None,
+                    "isolation_forest+lof",
+                    ml_params,
                 )
             )
 
         conn.execute("BEGIN IMMEDIATE;")
         saved = 0
-        for name, status, value_num, reason, suggested_alt, method in items:
+        for (
+            name,
+            status,
+            value_num,
+            value_json,
+            reason,
+            suggested_alt,
+            method,
+            custom_params,
+        ) in items:
             metric_id = deterministic_id(
                 "met",
                 report.fund_entity_id,
@@ -253,14 +449,14 @@ def _persist_derived_metrics(
                 metric_name=name,
                 status=status,  # type: ignore[arg-type]
                 value_num=value_num,
-                value_json=None,
+                value_json=value_json,
                 reason=reason,
                 suggested_alt=suggested_alt,
                 method=method,
                 window_start=report.window.start_iso,
                 window_end=report.window.end_iso,
                 as_of=report.window.as_of_iso,
-                params_json=params_json,
+                params_json=custom_params or params_json,
                 lineage_json=lineage_json,
                 computed_at=now,
                 sync_run_id=run_id,
@@ -637,6 +833,117 @@ def run_analyze(
             auto_threshold=float(cfg["auto_merge_threshold"]),
             review_threshold=float(cfg["review_threshold"]),
         )
+
+        # Phase 3A: Robust MAD z-score & ±N trading-day event windows (pure)
+        primary_idx_pts = next(
+            (pts for _, adj, pts in benchmark_series if adj == "total_return"),
+            benchmark_series[0][2] if benchmark_series else None,
+        )
+        win_requests: list[EventWindowRequest] = []
+        seen_win_keys: set[tuple[str, str]] = set()
+        for ch in chains:
+            for node in ch.nodes:
+                if node.node_type != "spk_matched" or not node.is_sanction:
+                    continue
+                key = (ch.ticker, node.date)
+                if key in seen_win_keys:
+                    continue
+                seen_win_keys.add(key)
+                win_requests.append(
+                    EventWindowRequest(
+                        event_id=node.ref_id or f"{ch.ticker}:{node.date}",
+                        entity_code=ch.ticker,
+                        event_date=node.date,
+                        title=node.title,
+                        category="spk_sanction",
+                        ref_id=node.ref_id,
+                    )
+                )
+        win_requests.sort(key=lambda r: (r.event_date, r.entity_code))
+        stats_report = compute_stats_signals(
+            profile=metrics.profile,
+            nav_points=nav_pts,
+            aum_points=aum_pts,
+            investor_points=inv_pts,
+            index_points=primary_idx_pts,
+            events=win_requests[:6],
+            lag_days=int(cfg["default_benchmark_lag"]),
+            beta_window_days=int(cfg["rolling_beta_window_days"]),
+            z_threshold=float(cfg["zscore_mad_threshold"]),
+            window_days=int(cfg["event_window_days"]),
+        )
+
+        # Phase 3B: Official-graph centrality (`networkx`) & single-item co-occurrence (pure)
+        label_rows = ro.execute(
+            "SELECT id, primary_code, canonical_name, entity_type FROM entities"
+        ).fetchall()
+        entity_labels = {
+            str(r["id"]): EntityLabel(
+                entity_id=str(r["id"]),
+                code=str(r["primary_code"] or str(r["id"])[:8]),
+                name=str(r["canonical_name"]),
+                entity_type=str(r["entity_type"]),
+            )
+            for r in label_rows
+        }
+        edge_rows = ro.execute(
+            """
+            SELECT id, src_entity_id, dst_entity_id, relation_type,
+                   valid_from, valid_to, published_at
+            FROM edges
+            WHERE published_at <= ?
+            """,
+            (resolved_window.as_of_iso,),
+        ).fetchall()
+        official_edges = [
+            GraphEdgeInput(
+                edge_id=str(r["id"]),
+                src_entity_id=str(r["src_entity_id"]),
+                dst_entity_id=str(r["dst_entity_id"]),
+                relation_type=str(r["relation_type"]),
+                valid_from=str(r["valid_from"]),
+                valid_to=str(r["valid_to"]) if r["valid_to"] else None,
+                published_at=str(r["published_at"]),
+            )
+            for r in edge_rows
+        ]
+        graph_targets = [
+            ChainTarget(
+                entity_id=str(r["id"]),
+                ticker=str(r["primary_code"]),
+                name=str(r["canonical_name"]),
+                is_fund=(str(r["entity_type"]) == "fund"),
+            )
+            for r in label_rows
+            if str(r["entity_type"]) in ("fund", "company") and r["primary_code"]
+        ]
+        graph_report = compute_graph_signals(
+            edges=official_edges,
+            entity_labels=entity_labels,
+            events=[*disclosures, *spk_events],
+            targets=graph_targets,
+            as_of=resolved_window.as_of_iso,
+            active_only=True,
+            auto_threshold=float(cfg["auto_merge_threshold"]),
+            top_k=5,
+            max_pairs=10,
+        )
+
+        # Phase 3C: Optional `[ml]` multivariate anomaly consensus (pure, graceful skip)
+        ml_report = detect_multivariate_anomalies(
+            profile=metrics.profile,
+            nav_points=nav_pts,
+            aum_points=aum_pts,
+            investor_points=inv_pts,
+            index_points=primary_idx_pts,
+            stats_report=stats_report,
+            lag_days=int(cfg["default_benchmark_lag"]),
+            beta_window_days=int(cfg["rolling_beta_window_days"]),
+            min_days=int(cfg["ml_min_days"]),
+            contamination=float(cfg["ml_contamination"]),
+            random_state=int(cfg["ml_random_state"]),
+        )
+
         highlights = _build_highlights(
             fund_code=fund_code,
             metrics=metrics,
@@ -662,6 +969,9 @@ def run_analyze(
         highlights=tuple(highlights),
         warnings=tuple(warnings),
         metrics_saved=0,
+        stats=stats_report,
+        graph=graph_report,
+        ml_anomaly=ml_report,
     )
     if save_metrics:
         saved = _persist_derived_metrics(paths, report)

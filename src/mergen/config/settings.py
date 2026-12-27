@@ -39,6 +39,9 @@ equity_fund_min_weight_pct = 40.0
 rolling_beta_window_days = 60
 zscore_mad_threshold = 2.5
 event_window_days = 5
+ml_min_days = 40
+ml_contamination = 0.05
+ml_random_state = 42
 
 [matching]
 auto_merge_threshold = 0.94
