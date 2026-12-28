@@ -28,6 +28,7 @@ from mergen.i18n import (
     set_language,
     t,
 )
+from mergen.mcp_server import run_mcp_server
 from mergen.pipeline import (
     add_manual_alias,
     clear_fund,
@@ -97,8 +98,8 @@ def _render_help() -> None:
             t("help.desc_review"),
         ),
         (
-            "mergen mcp",
-            f"[dim]{t('common.status_phase', phase=5)}[/dim]",
+            "mergen mcp [--allow-write]",
+            ready,
             t("help.desc_mcp"),
         ),
     )
@@ -1008,3 +1009,30 @@ def import_command(
     console.print(f"[dim]{summary_msg}[/dim]")
     if summary.failed_files > 0 and summary.imported_files == 0:
         raise typer.Exit(code=2)
+
+
+@app.command("mcp")
+def mcp_command(
+    allow_write: Annotated[
+        bool,
+        typer.Option(
+            "--allow-write",
+            help=(
+                "Varsayılan kapalıdır. Açıldığında +4 kontrollü yazma/sync aracını "
+                "etkinleştirir (sync_fund <=366g, parse_workspace, import_file_drop, "
+                "manage_review). Yıkıcı clear yalnızca CLI'da kalır."
+            ),
+        ),
+    ] = False,
+    workspace: Annotated[
+        Path | None,
+        typer.Option("--workspace", help="Özel çalışma alanı klasörü yolu."),
+    ] = None,
+) -> None:
+    """Yerel stdio MCP sunucusunu başlatır (varsayılan: salt okunur mode=ro)."""
+    try:
+        paths = _activate_workspace_language(workspace)
+        run_mcp_server(paths, allow_write=allow_write)
+    except EngineError as exc:
+        console.print(f"[red]{t('common.error_prefix', code=exc.code)}[/red] {exc.message}")
+        raise typer.Exit(code=1) from exc

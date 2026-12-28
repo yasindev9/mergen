@@ -20,7 +20,7 @@
   "help.desc_compare": "Compare portfolio overlap and return alignment across two funds",
   "help.desc_import": "Import CSV/JSON/XLSX/PDF files dropped under imports/",
   "help.desc_review": "Manage ambiguous entity match reviews",
-  "help.desc_mcp": "Start the read-only local stdio MCP server",
+  "help.desc_mcp": "Local stdio MCP (read-only default; opt-in --allow-write)",
   "init.new_done": "Fresh workspace initialized",
   "init.already_done": "Workspace already initialized",
   "init.no_migrations": "none (schema up to date)",

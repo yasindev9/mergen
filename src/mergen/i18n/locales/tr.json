@@ -20,7 +20,7 @@
   "help.desc_compare": "İki fonun portföy benzerliğini ve getiri uyumunu karşılaştırır",
   "help.desc_import": "imports/ klasöründeki CSV/JSON/XLSX/PDF dosyalarını içeri alır",
   "help.desc_review": "Belirsiz varlık eşleşmelerini yönetir",
-  "help.desc_mcp": "Salt okunur yerel stdio MCP sunucusunu başlatır",
+  "help.desc_mcp": "Yerel stdio MCP (varsayılan salt okunur; opt-in --allow-write)",
   "init.new_done": "Yeni kurulum tamamlandı",
   "init.already_done": "Çalışma alanı zaten kurulu",
   "init.no_migrations": "yok (şema güncel)",
