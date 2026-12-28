@@ -6,6 +6,12 @@ from mergen.pipeline.analyze_service import (
     report_to_dict,
     run_analyze,
 )
+from mergen.pipeline.compare_service import run_compare
+from mergen.pipeline.file_drop_service import (
+    FileDropItemResult,
+    FileDropSummary,
+    import_file_drop,
+)
 from mergen.pipeline.parse_service import ParseSummary, run_parse
 from mergen.pipeline.review_service import (
     AliasItem,
@@ -34,6 +40,8 @@ __all__ = [
     "AnalyzeReport",
     "ClearFundSummary",
     "ClearSummary",
+    "FileDropItemResult",
+    "FileDropSummary",
     "FundOverview",
     "ParseSummary",
     "ReviewItem",
@@ -42,12 +50,14 @@ __all__ = [
     "clear_fund",
     "clear_workspace",
     "decide_review",
+    "import_file_drop",
     "list_aliases",
     "list_funds",
     "list_reviews",
     "parse_since_arg",
     "report_to_dict",
     "run_analyze",
+    "run_compare",
     "run_parse",
     "run_sync",
     "scan_review_candidates",

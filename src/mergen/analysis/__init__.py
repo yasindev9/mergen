@@ -1,5 +1,14 @@
 """Pure, read-only analytical computations (zero SQLite access or writes)."""
 
+from mergen.analysis.compare import (
+    FundCompareInput,
+    FundCompareSummary,
+    FundComparisonReport,
+    SharedHoldingRow,
+    compare_funds,
+    compute_cosine_similarity,
+    compute_return_correlation,
+)
 from mergen.analysis.event_chain import (
     ChainNode,
     ChainTarget,
@@ -87,6 +96,9 @@ __all__ = [
     "EntityLabel",
     "EventWindowRequest",
     "EventWindowResult",
+    "FundCompareInput",
+    "FundCompareSummary",
+    "FundComparisonReport",
     "FundMetricsReport",
     "FundProfile",
     "GraphEdgeInput",
@@ -101,6 +113,7 @@ __all__ = [
     "PortfolioSnapshot",
     "RawEventInput",
     "SeriesAnomalySummary",
+    "SharedHoldingRow",
     "ShortestOfficialPath",
     "SnapshotDiff",
     "SpkMatch",
@@ -112,6 +125,8 @@ __all__ = [
     "collapse_repeated_disclosures",
     "compact_chain_nodes",
     "compare_benchmark",
+    "compare_funds",
+    "compute_cosine_similarity",
     "compute_daily_deltas",
     "compute_daily_net_flows",
     "compute_daily_residuals",
@@ -121,6 +136,7 @@ __all__ = [
     "compute_graph_signals",
     "compute_hhi",
     "compute_mad_zscores",
+    "compute_return_correlation",
     "compute_stats_signals",
     "detect_fund_profile",
     "detect_multivariate_anomalies",

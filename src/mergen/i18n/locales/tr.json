@@ -17,6 +17,8 @@
   "help.desc_clear": "Tüm veriyi veya yalnızca işlenmiş katmanı (--parse) sıfırlar",
   "help.desc_language": "Arayüz dilini listeler veya değiştirir (veri çevrilmez)",
   "help.desc_analyze": "Okunabilir konsol analizi ve metrik özetini üretir",
+  "help.desc_compare": "İki fonun portföy benzerliğini ve getiri uyumunu karşılaştırır",
+  "help.desc_import": "imports/ klasöründeki CSV/JSON/XLSX/PDF dosyalarını içeri alır",
   "help.desc_review": "Belirsiz varlık eşleşmelerini yönetir",
   "help.desc_mcp": "Salt okunur yerel stdio MCP sunucusunu başlatır",
   "init.new_done": "Yeni kurulum tamamlandı",
@@ -139,5 +141,12 @@
   "review.approved": "Eşleşme onaylandı ve geri alınabilir alias oluşturuldu: {id}",
   "review.rejected": "Eşleşme reddedildi: {id}",
   "review.unmerged": "Alias veri kaybı olmadan pasifleştirildi: {id} ({text})",
-  "review.aliased": "Manuel alias tanımlandı: {src} → {dst}"
+  "review.aliased": "Manuel alias tanımlandı: {src} → {dst}",
+  "compare.title": "Fon Karşılaştırması",
+  "compare.sec_summary": "1) Özet Karşılaştırma",
+  "compare.sec_similarity": "2) Benzerlik ve Hareket Uyumu",
+  "compare.sec_shared": "Ortak Kıymetler (En Yüksekten)",
+  "compare.sec_unique": "Ayrışan Ana Kalemler",
+  "import.empty": "İçeri alınacak desteklenen dosya bulunamadı: {path}",
+  "import.summary": "Özet: {imp} alındı, {dup} mükerrer atlandı, {fail} hatalı ({rows} yeni ham kayıt)."
 }

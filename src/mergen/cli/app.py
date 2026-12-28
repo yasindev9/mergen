@@ -14,6 +14,11 @@ from rich.table import Table
 
 from mergen import __version__
 from mergen.cli.render_analyze import render_json, render_markdown, render_rich
+from mergen.cli.render_compare import (
+    render_compare_json,
+    render_compare_markdown,
+    render_compare_rich,
+)
 from mergen.config import WorkspacePaths, resolve_workspace_path
 from mergen.domain.errors import EngineError
 from mergen.i18n import (
@@ -28,11 +33,13 @@ from mergen.pipeline import (
     clear_fund,
     clear_workspace,
     decide_review,
+    import_file_drop,
     list_aliases,
     list_funds,
     list_reviews,
     parse_since_arg,
     run_analyze,
+    run_compare,
     run_parse,
     run_sync,
     scan_review_candidates,
@@ -82,6 +89,8 @@ def _render_help() -> None:
         ("mergen clear [--parse | --fund KOD] [--yes]", ready, t("help.desc_clear")),
         ("mergen language [--list] [--set tr|en]", ready, t("help.desc_language")),
         ("mergen analyze RBH [6m]", ready, t("help.desc_analyze")),
+        ("mergen compare RBH IIH [6m]", ready, t("help.desc_compare")),
+        ("mergen import <adapter_id>", ready, t("help.desc_import")),
         (
             "mergen review list|approve|reject|unmerge|alias",
             ready,
@@ -831,3 +840,171 @@ def review_aliases_command(
             "[green]aktif[/green]" if it.is_active else "[dim]pasif[/dim]",
         )
     console.print(tbl)
+
+
+@app.command("compare")
+def compare_command(
+    fund_left: Annotated[str, typer.Argument(help="İlk fon kodu (ör. RBH).")],
+    fund_right: Annotated[str, typer.Argument(help="İkinci fon kodu (ör. IIH).")],
+    window: Annotated[
+        str | None,
+        typer.Argument(help="Dönem kısayolu: 1m, 3m, 6m, 1y, ytd (boşsa ortak aralık)."),
+    ] = None,
+    date_from: Annotated[
+        str | None,
+        typer.Option("--from", help="Kesin başlangıç tarihi (YYYY-MM-DD)."),
+    ] = None,
+    date_to: Annotated[
+        str | None,
+        typer.Option("--to", help="Kesin bitiş tarihi (YYYY-MM-DD)."),
+    ] = None,
+    as_of: Annotated[
+        str | None,
+        typer.Option("--as-of", help="O tarihte kamuya açık kayıtlarla bakış (YYYY-MM-DD)."),
+    ] = None,
+    fmt: Annotated[
+        str,
+        typer.Option("--format", help="Çıktı biçimi: rich, markdown veya json."),
+    ] = "rich",
+    out: Annotated[
+        Path | None,
+        typer.Option("--out", help="Çıktıyı belirtilen dosyaya kaydeder."),
+    ] = None,
+    workspace: Annotated[
+        Path | None,
+        typer.Option("--workspace", help="Özel çalışma alanı klasörü yolu."),
+    ] = None,
+) -> None:
+    """İki fonun portföy benzerliğini, ortak kıymetlerini ve getiri uyumunu karşılaştırır."""
+    chosen_fmt = fmt.strip().lower()
+    paths = _activate_workspace_language(workspace)
+    if chosen_fmt not in ("rich", "markdown", "json"):
+        err_prefix = t("common.error_prefix", code="config_error")
+        console.print(f"[red]{err_prefix}[/red] {t('analyze.bad_format', fmt=fmt)}")
+        raise typer.Exit(code=1)
+
+    try:
+        report = run_compare(
+            paths,
+            fund_left,
+            fund_right,
+            window=window,
+            date_from=date_from,
+            date_to=date_to,
+            as_of=as_of,
+        )
+    except (EngineError, ValueError) as exc:
+        code = exc.code if isinstance(exc, EngineError) else "config_error"
+        msg = exc.message if isinstance(exc, EngineError) else str(exc)
+        console.print(f"[red]{t('common.error_prefix', code=code)}[/red] {msg}")
+        raise typer.Exit(code=1) from exc
+
+    if chosen_fmt == "json":
+        rendered = render_compare_json(report)
+        if out is not None:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(rendered, encoding="utf-8")
+            console.print(f"[green]{escape(t('analyze.saved_file', path=out))}[/green]")
+        else:
+            typer.echo(rendered)
+        return
+
+    if chosen_fmt == "markdown":
+        rendered = render_compare_markdown(report)
+        if out is not None:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(rendered, encoding="utf-8")
+            console.print(f"[green]{escape(t('analyze.saved_file', path=out))}[/green]")
+        else:
+            typer.echo(rendered)
+        return
+
+    render_compare_rich(console, report)
+    if out is not None:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(render_compare_markdown(report), encoding="utf-8")
+        console.print(f"[green]{escape(t('analyze.saved_file', path=out))}[/green]")
+
+
+@app.command("import")
+def import_command(
+    adapter_id: Annotated[
+        str,
+        typer.Argument(help="`imports/<adapter_id>/` klasör adı (ör. bist_eod_drop)."),
+    ],
+    slot: Annotated[
+        str,
+        typer.Option("--slot", help="Soket: eod_market, fund_data, disclosure, regulatory."),
+    ] = "eod_market",
+    date_from: Annotated[
+        str | None,
+        typer.Option("--from", help="Kayıt tarihi alt sınırı (YYYY-MM-DD)."),
+    ] = None,
+    date_to: Annotated[
+        str | None,
+        typer.Option("--to", help="Kayıt tarihi üst sınırı (YYYY-MM-DD)."),
+    ] = None,
+    workspace: Annotated[
+        Path | None,
+        typer.Option("--workspace", help="Özel çalışma alanı klasörü yolu."),
+    ] = None,
+) -> None:
+    """`imports/<adapter_id>/` içindeki CSV/JSON/XLSX/PDF dosyalarını güvenle içeri alır."""
+    chosen_slot = slot.strip().lower()
+    if chosen_slot not in ("eod_market", "fund_data", "disclosure", "regulatory"):
+        console.print(
+            "[red]Geçersiz slot (eod_market, fund_data, disclosure, regulatory).[/red]"
+        )
+        raise typer.Exit(code=1)
+    try:
+        paths = _activate_workspace_language(workspace)
+        since_d = date.fromisoformat(date_from) if date_from else None
+        until_d = date.fromisoformat(date_to) if date_to else None
+        summary = import_file_drop(
+            paths,
+            adapter_id,
+            slot=chosen_slot,  # type: ignore[arg-type]
+            since=since_d,
+            until=until_d,
+        )
+    except (EngineError, ValueError) as exc:
+        code = exc.code if isinstance(exc, EngineError) else "config_error"
+        msg = exc.message if isinstance(exc, EngineError) else str(exc)
+        console.print(f"[red]{t('common.error_prefix', code=code)}[/red] {msg}")
+        raise typer.Exit(code=1) from exc
+
+    if not summary.items:
+        console.print(f"[dim]{t('import.empty', path=summary.import_dir)}[/dim]")
+        return
+
+    tbl = Table(title=f"mergen import · {summary.adapter_id}", show_header=True)
+    tbl.add_column("Dosya", style="cyan")
+    tbl.add_column("Durum", no_wrap=True)
+    tbl.add_column("Kayıt", justify="right", no_wrap=True)
+    tbl.add_column("Not")
+    for it in summary.items:
+        if it.status == "imported":
+            st = "[green]alındı[/green]"
+            note = (
+                f"tarih dışı: {it.records_filtered}"
+                if it.records_filtered
+                else "processed/"
+            )
+        elif it.status == "skipped_duplicate":
+            st = "[yellow]atlandı[/yellow]"
+            note = "aynı SHA-256 daha önce işlendi"
+        else:
+            st = "[red]hatalı[/red]"
+            note = escape(it.error_message or "failed/")
+        tbl.add_row(escape(it.filename), st, str(it.records_inserted), note)
+    console.print(tbl)
+    summary_msg = t(
+        "import.summary",
+        imp=summary.imported_files,
+        dup=summary.skipped_duplicates,
+        fail=summary.failed_files,
+        rows=summary.records_inserted,
+    )
+    console.print(f"[dim]{summary_msg}[/dim]")
+    if summary.failed_files > 0 and summary.imported_files == 0:
+        raise typer.Exit(code=2)

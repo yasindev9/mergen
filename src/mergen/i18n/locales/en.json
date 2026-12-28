@@ -17,6 +17,8 @@
   "help.desc_clear": "Reset all data or only processed tables (--parse)",
   "help.desc_language": "List or change the interface language (data is not translated)",
   "help.desc_analyze": "Render readable console analysis and metric summary",
+  "help.desc_compare": "Compare portfolio overlap and return alignment across two funds",
+  "help.desc_import": "Import CSV/JSON/XLSX/PDF files dropped under imports/",
   "help.desc_review": "Manage ambiguous entity match reviews",
   "help.desc_mcp": "Start the read-only local stdio MCP server",
   "init.new_done": "Fresh workspace initialized",
@@ -139,5 +141,12 @@
   "review.approved": "Match approved with reversible alias: {id}",
   "review.rejected": "Match rejected: {id}",
   "review.unmerged": "Alias deactivated without data loss: {id} ({text})",
-  "review.aliased": "Manual alias saved: {src} → {dst}"
+  "review.aliased": "Manual alias saved: {src} → {dst}",
+  "compare.title": "Fund Comparison",
+  "compare.sec_summary": "1) Summary Comparison",
+  "compare.sec_similarity": "2) Similarity & Return Alignment",
+  "compare.sec_shared": "Shared Holdings (Top Overlap)",
+  "compare.sec_unique": "Largest Unique Holdings",
+  "import.empty": "No supported drop files found under: {path}",
+  "import.summary": "Summary: {imp} imported, {dup} duplicate skipped, {fail} failed ({rows} new raw records)."
 }
