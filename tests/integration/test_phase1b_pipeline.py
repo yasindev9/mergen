@@ -85,7 +85,7 @@ def _mock_transport(captured_payloads: list[tuple[str, dict[str, object]]]) -> h
         if "evds3.tcmb.gov.tr" in url:
             if request.headers.get("key") != "FAKE_SECRET_KEY_123":
                 return httpx.Response(401, text="Unauthorized")
-            if "TP.MK.F.BILESIK" in url:
+            if "TP.MK.F.BILESIK" in url and "TUM" not in url:
                 return httpx.Response(
                     200,
                     json={
@@ -95,7 +95,7 @@ def _mock_transport(captured_payloads: list[tuple[str, dict[str, object]]]) -> h
                         ]
                     },
                 )
-            if "TP.MK.G.BILESIK" in url:
+            if "TP.MK.G.BILESIK" in url and "TUM" not in url:
                 return httpx.Response(
                     200,
                     json={
@@ -104,6 +104,7 @@ def _mock_transport(captured_payloads: list[tuple[str, dict[str, object]]]) -> h
                         ]
                     },
                 )
+            return httpx.Response(200, json={"items": []})
 
         return httpx.Response(404, text="Not found")
 

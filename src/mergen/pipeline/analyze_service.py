@@ -48,8 +48,9 @@ from mergen.storage import (
     open_write_connection,
 )
 
-# Turkish equity ISINs start with TRE/TRA; exclude debt/sukuk (TRD) and RE certificates (TRN).
-_NON_EQUITY_ISIN_PREFIXES = ("TRD", "TRN")
+# Turkish equity ISINs start with TRE/TRA; exclude debt/sukuk (TRD/TRS), gov/fin bonds
+# (TRT/TRF/TRB), RE certificates (TRN), and investment funds (TRY).
+_NON_EQUITY_ISIN_PREFIXES = ("TRT", "TRF", "TRB", "TRD", "TRN", "TRS", "TRY")
 
 
 @dataclass(frozen=True)
@@ -240,6 +241,8 @@ def _persist_derived_metrics(
         ]
         for bm in report.metrics.benchmarks:
             suffix = "total_return" if bm.price_adjustment == "total_return" else "raw"
+            if bm.index_code.endswith(".TUM"):
+                suffix = f"{suffix}_xtumy"
             items.append(
                 (
                     f"benchmark_corr_lag1_{suffix}",
@@ -638,11 +641,12 @@ def run_analyze(
             for r in alloc_rows:
                 asset_mix[str(r["metric_name"]).removeprefix("alloc_")] = float(r["value_num"])
 
-        # EVDS3 benchmark series (Total Return primary, Price reference)
+        # EVDS3 benchmark series (XU100 Total Return primary, Price & XTUMY reference)
         benchmark_series: list[tuple[str, str, list[TimePoint]]] = []
         for idx_code, adjustment in (
             ("TP.MK.G.BILESIK", "total_return"),
             ("TP.MK.F.BILESIK", "raw"),
+            ("TP.MK.G.BILESIK.TUM", "total_return"),
         ):
             idx_ent = ent_repo.find_by_code(idx_code)
             if idx_ent is None:
@@ -907,6 +911,16 @@ def run_analyze(
             )
             for r in edge_rows
         ]
+        non_equity_ids = {
+            str(r["canonical_entity_id"])
+            for r in ro.execute(
+                """
+                SELECT DISTINCT canonical_entity_id, alias_text FROM entity_aliases
+                WHERE is_active = 1 AND alias_text LIKE 'TR%'
+                """
+            ).fetchall()
+            if str(r["alias_text"]).startswith(_NON_EQUITY_ISIN_PREFIXES)
+        }
         graph_targets = [
             ChainTarget(
                 entity_id=str(r["id"]),
@@ -915,7 +929,14 @@ def run_analyze(
                 is_fund=(str(r["entity_type"]) == "fund"),
             )
             for r in label_rows
-            if str(r["entity_type"]) in ("fund", "company") and r["primary_code"]
+            if (
+                str(r["entity_type"]) == "fund"
+                or (
+                    str(r["entity_type"]) == "company"
+                    and str(r["id"]) not in non_equity_ids
+                )
+            )
+            and r["primary_code"]
         ]
         graph_report = compute_graph_signals(
             edges=official_edges,
@@ -950,6 +971,9 @@ def run_analyze(
             overall_diff=overall_diff,
             monthly_diffs=monthly_diffs,
             chains=chains,
+            policy_rate_ref=_latest_policy_rate_ref(
+                ent_repo, obs_repo, resolved_window.end_iso, resolved_window.as_of_iso
+            ),
         )
     finally:
         ro.close()
@@ -989,6 +1013,27 @@ def _fmt_short_tl(val: float) -> str:
     return f"{sign}{abs_val:,.0f} TL"
 
 
+def _latest_policy_rate_ref(
+    ent_repo: EntityRepository,
+    obs_repo: ObservationRepository,
+    end_iso: str,
+    as_of_iso: str,
+) -> tuple[str, float] | None:
+    rate_ent = ent_repo.find_by_code("TP.APIFON4")
+    if rate_ent is None:
+        return None
+    pts = obs_repo.list_series(
+        "entity",
+        rate_ent.id,
+        "policy_rate_pct",
+        end_date=end_iso,
+        as_of=as_of_iso,
+    )
+    if not pts:
+        return None
+    return pts[-1].effective_date, pts[-1].value_num
+
+
 def _build_highlights(
     *,
     fund_code: str,
@@ -996,6 +1041,7 @@ def _build_highlights(
     overall_diff: SnapshotDiff | None,
     monthly_diffs: list[SnapshotDiff],
     chains: list[EntityEventChain],
+    policy_rate_ref: tuple[str, float] | None = None,
 ) -> list[str]:
     """Build deterministic, strictly neutral Turkish bullet highlights (no LLM/advice)."""
     bullets: list[str] = []
@@ -1023,7 +1069,15 @@ def _build_highlights(
                 f"{abs(primary_bm.spread_pts or 0):.2f} puan {diff_word} kaldı{corr_txt}."
             )
         else:
-            bullets.append(f"Birim pay fiyatı dönemde %{metrics.nav.pct_change:+.2f} değişti.")
+            extra = ""
+            if metrics.profile.profile_key == "money_market" and policy_rate_ref is not None:
+                r_date, r_val = policy_rate_ref
+                extra = (
+                    f" (hisse endeksi uygulanmaz · referans TCMB AOFM {r_date}: %{r_val:.2f}/yıl)"
+                )
+            bullets.append(
+                f"Birim pay fiyatı dönemde %{metrics.nav.pct_change:+.2f} değişti{extra}."
+            )
 
     # 2) Fund size vs net cash flow
     if metrics.aum.pct_change is not None and metrics.net_flow.status == "ok":
@@ -1046,23 +1100,31 @@ def _build_highlights(
             if overall_diff.hhi_curr < 0.10
             else ("orta" if overall_diff.hhi_curr < 0.20 else "yoğun")
         )
+        pos_label = (
+            "kıymet" if metrics.profile.profile_key == "money_market" else "hisse"
+        )
         bullets.append(
-            f"En büyük 5 hisse portföyün %{overall_diff.top5_weight_pct:.1f} oranını oluşturuyor "
-            f"(yoğunlaşma {overall_diff.hhi_curr:.3f} · {label}; "
+            f"En büyük 5 {pos_label} portföyün %{overall_diff.top5_weight_pct:.1f} oranını "
+            f"oluşturuyor (yoğunlaşma {overall_diff.hhi_curr:.3f} · {label}; "
             f"aylık değişim %{min(turns):.1f}–%{max(turns):.1f})."
         )
 
-    # 4) Notable exit -> SPK sanction sequence (strictly factual dates, no causation claimed)
+    # 4) Notable exit -> SPK sanction sequence (equity funds only; factual calendar dates)
     seq_items: list[str] = []
-    for ch in chains:
-        if ch.is_fund:
-            continue
-        sanction_nodes = [n for n in ch.nodes if n.node_type == "spk_matched" and n.is_sanction]
-        if not sanction_nodes:
-            continue
-        first_ctx = next((n.portfolio_context for n in sanction_nodes if n.portfolio_context), None)
-        if first_ctx and "çıkmıştı" in first_ctx:
-            seq_items.append(f"{ch.ticker}: {first_ctx}")
+    if metrics.profile.benchmark_eligible:
+        for ch in chains:
+            if ch.is_fund:
+                continue
+            sanction_nodes = [
+                n for n in ch.nodes if n.node_type == "spk_matched" and n.is_sanction
+            ]
+            if not sanction_nodes:
+                continue
+            first_ctx = next(
+                (n.portfolio_context for n in sanction_nodes if n.portfolio_context), None
+            )
+            if first_ctx and "çıkmıştı" in first_ctx:
+                seq_items.append(f"{ch.ticker}: {first_ctx}")
     if seq_items:
         bullets.append(
             "Tarih sırasıyla dikkat çeken çıkış → SPK yaptırım/tedbir kayıtları: "

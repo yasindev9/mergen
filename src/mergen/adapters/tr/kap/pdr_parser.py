@@ -99,20 +99,76 @@ def _parse_number(text: str) -> float | None:
         return None
 
 
+_NON_EQUITY_ISIN_PREFIXES = ("TRT", "TRF", "TRB", "TRD", "TRN", "TRS", "TRY")
+
+
 def _detect_section(line_text: str, current_section: str) -> str:
-    compact = line_text.upper().replace(" ", "")
-    if "A.PAY" in compact or compact == "APAY":
+    tr_fold = str.maketrans(
+        {"İ": "I", "Ş": "S", "Ğ": "G", "Ç": "C", "Ö": "O", "Ü": "U"}
+    )
+    compact = line_text.upper().translate(tr_fold).replace(" ", "")
+    if (
+        "A.PAY" in compact
+        or compact in ("APAY", "HISSESENETLERI", "PAYLAR")
+    ):
         return "A_PAY"
-    if "C.KIRA" in compact or "KIRASERTIF" in compact and "C." in compact:
+    if any(
+        tok in compact
+        for tok in (
+            "BORCLANMASENETLERI",
+            "DEVLETTAHVILI",
+            "FINANSMANBONOSU",
+            "OZELSEKTORTAHVILI",
+            "HAZINEBONOSU",
+        )
+    ):
+        return "B_BORC"
+    if "C.KIRA" in compact or ("KIRASERTIF" in compact and "C." in compact):
         return "C_KIRA"
+    if "TERSREPO" in compact or "TAKASBANK" in compact:
+        return "TERS_REPO"
+    if "YATIRIMFON" in compact and "TOPLAM" not in compact:
+        return "FON"
     if "GYS" in compact and "TOPLAM" not in compact and len(compact) <= 6:
         return "GYS"
-    if compact == "GY" or compact.startswith("GY"):
-        if "TOPLAM" not in compact and len(compact) <= 4:
-            return "GY"
-    if "KATHES" in compact or "KATILMAHES" in compact:
+    if compact.startswith("GY") and "TOPLAM" not in compact and len(compact) <= 4:
+        return "GY"
+    if "KATHES" in compact or "KATILMAHES" in compact or compact == "MEVDUAT":
         return "KATHES"
     return current_section
+
+
+def aggregate_pdr_holdings(holdings: list[PdrHolding]) -> list[PdrHolding]:
+    """Sum duplicate ISIN purchase lots within one monthly PDR snapshot."""
+    grouped: dict[str, list[PdrHolding]] = {}
+    for h in holdings:
+        grouped.setdefault(h.isin, []).append(h)
+
+    aggregated: list[PdrHolding] = []
+    for isin, lots in grouped.items():
+        if len(lots) == 1:
+            aggregated.append(lots[0])
+            continue
+        first = lots[0]
+        total_vals = [lot.total_value_try for lot in lots if lot.total_value_try is not None]
+        grp_vals = [lot.group_pct for lot in lots if lot.group_pct is not None]
+        tot_pct_vals = [lot.total_pct for lot in lots if lot.total_pct is not None]
+        aggregated.append(
+            PdrHolding(
+                section=first.section,
+                is_equity=any(lot.is_equity for lot in lots),
+                ticker=first.ticker,
+                issuer_name=first.issuer_name,
+                isin=isin,
+                total_value_try=round(sum(total_vals), 2) if total_vals else None,
+                group_pct=round(sum(grp_vals), 4) if grp_vals else None,
+                total_pct=round(sum(tot_pct_vals), 4) if tot_pct_vals else None,
+                ftd_pct=round(sum(lot.ftd_pct for lot in lots), 4),
+                purchase_date=first.purchase_date,
+                raw_line=f"{len(lots)} lot toplamı | {first.raw_line[:260]}",
+            )
+        )
+    return aggregated
 
 
 def _extract_ticker_and_name(left_texts: list[str], isin: str) -> tuple[str, str]:
@@ -213,11 +269,50 @@ def parse_pdr_rows(rows: list[OcrRow]) -> tuple[list[PdrHolding], dict[str, floa
         if "ISINKODU" in upper_compact:
             continue
 
+        # Digital PDFs sometimes wrap long issuer names so the ISIN sits on a line
+        # below/above the numeric row. Borrow numbers + ticker from the nearest neighbor
+        # on the same page that carries right-hand percentages and has no ISIN of its own.
+        source_num_row = row
+        has_right_nums = any(
+            c.x_ratio >= 0.85 and _parse_number(c.text) is not None for c in row.cells
+        )
+        if not has_right_nums:
+            for direction in (-1, 1):
+                found_nb = False
+                for dist in range(1, 6):
+                    nb_idx = idx + (direction * dist)
+                    if not (0 <= nb_idx < len(ordered_rows)):
+                        break
+                    nb = ordered_rows[nb_idx]
+                    if nb.page != row.page or abs(nb.y_ratio - row.y_ratio) > 0.04:
+                        break
+                    nb_joined = " ".join(c.text for c in nb.cells).upper().replace(" ", "")
+                    # Never cross another ISIN row or a total/header boundary.
+                    if _ISIN_RE.search(nb_joined) or "TOPLAM" in nb_joined:
+                        break
+                    if any(
+                        c.x_ratio >= 0.85 and _parse_number(c.text) is not None
+                        for c in nb.cells
+                    ):
+                        source_num_row = nb
+                        found_nb = True
+                        break
+                if found_nb:
+                    break
+
         left_cells = [
             c.text
             for c in row.cells[:isin_cell_idx]
             if c.x_ratio < 0.19 and not _NOISE_NAME_RE.match(c.text.strip())
         ]
+        if source_num_row is not row:
+            nb_left = [
+                c.text
+                for c in source_num_row.cells
+                if c.x_ratio < 0.19 and not _NOISE_NAME_RE.match(c.text.strip())
+            ]
+            # Keep the ticker/start of name from the anchor numeric row before wrapped tokens.
+            left_cells = [*nb_left, *left_cells]
         # Merge adjacent name continuation lines directly above/below in the issuer column
         name_above: list[str] = []
         if idx > 0 and ordered_rows[idx - 1].page == row.page:
@@ -263,34 +358,39 @@ def parse_pdr_rows(rows: list[OcrRow]) -> tuple[list[PdrHolding], dict[str, floa
         # Avoid accidentally duplicating ticker inside issuer_name
         issuer_name = re.sub(r"\s+", " ", issuer_name)
 
-        total_val = _pick_column_number(row, _TOTAL_VALUE_X)
-        group_pct = _pick_column_number(row, _GROUP_PCT_X)
-        total_pct = _pick_column_number(row, _TOTAL_PCT_X)
-        ftd_pct = _pick_column_number(row, _FTD_PCT_X)
+        total_val = _pick_column_number(source_num_row, _TOTAL_VALUE_X)
+        group_pct = _pick_column_number(source_num_row, _GROUP_PCT_X)
+        total_pct = _pick_column_number(source_num_row, _TOTAL_PCT_X)
+        ftd_pct = _pick_column_number(source_num_row, _FTD_PCT_X)
         if ftd_pct is None:
-            # Fallback to the rightmost numeric token on the row if x drifted slightly.
+            # Fallback to the rightmost numeric token on the row if x drifted slightly
+            # (digital KAP templates place FTD% around x=0.944 instead of x=0.962).
             nums = [
                 (c.x_ratio, _parse_number(c.text))
-                for c in row.cells
-                if c.x_ratio >= 0.88 and _parse_number(c.text) is not None
+                for c in source_num_row.cells
+                if c.x_ratio >= 0.86 and _parse_number(c.text) is not None
             ]
             if nums and nums[-1][1] is not None:
                 ftd_pct = nums[-1][1]
         if ftd_pct is None:
             raise RecordValidationError(f"FTD (%) bulunamadı: {isin_code} ({joined[:80]})")
 
-        if ftd_pct < 0 or ftd_pct > 100:
+        # Individual purchase/pending-settlement sell lots (e.g. T+2 month-end sale)
+        # may carry negative quantities/percentages before ISIN-level lot netting.
+        if ftd_pct < -100 or ftd_pct > 100:
             raise RecordValidationError(f"Geçersiz FTD (%) ({isin_code}): {ftd_pct}")
-        if total_val is not None and total_val < 0:
-            raise RecordValidationError(f"Negatif Toplam Değer ({isin_code}): {total_val}")
 
-        date_match = _DATE_TOKEN_RE.search(joined)
+        num_joined = " ".join(c.text for c in source_num_row.cells).strip()
+        date_match = _DATE_TOKEN_RE.search(f"{joined} {num_joined}")
         purchase_date = date_match.group(0) if date_match else None
+        is_equity = section in ("A_PAY", "GY") and not isin_code.startswith(
+            _NON_EQUITY_ISIN_PREFIXES
+        )
 
         holdings.append(
             PdrHolding(
                 section=section,
-                is_equity=section in ("A_PAY", "GY"),
+                is_equity=is_equity,
                 ticker=ticker,
                 issuer_name=issuer_name,
                 isin=isin_code,
@@ -313,6 +413,16 @@ def validate_pdr_holdings(
     """Reject silently broken OCR results using mathematical sum checks."""
     if not holdings:
         raise RecordValidationError("PDR tablosundan hiç ISIN'li pozisyon çıkarılamadı.")
+
+    # Reject net-negative positions after netting pending T+2 sell lots per ISIN.
+    netted_ftd: dict[str, float] = {}
+    for h in holdings:
+        netted_ftd[h.isin] = netted_ftd.get(h.isin, 0.0) + h.ftd_pct
+    for isin, net_pct in netted_ftd.items():
+        if net_pct < -0.05 or net_pct > 100.05:
+            raise RecordValidationError(
+                f"ISIN netleştirme sonrası geçersiz FTD (%) ({isin}): {net_pct:.2f}"
+            )
 
     total_ftd = sum(h.ftd_pct for h in holdings)
     if total_ftd <= 0 or total_ftd > 105.0:

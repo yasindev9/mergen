@@ -289,8 +289,7 @@ def normalize_tr_text(text: str) -> str:
 
 def _core_tokens(name: str) -> list[str]:
     tokens = normalize_tr_text(name).split()
-    core = [tok for tok in tokens if tok not in _LEGAL_SUFFIX_TOKENS]
-    return core or tokens
+    return [tok for tok in tokens if tok not in _LEGAL_SUFFIX_TOKENS]
 
 
 def _contains_token_seq(
@@ -499,6 +498,9 @@ def _prepare_target(target: ChainTarget) -> _PreparedTarget:
         re.compile(rf"\(\s*{re.escape(ticker)}\s*\)") if len(ticker) >= 3 else None
     )
     core = tuple(_core_tokens(target.name))
+    # Reject empty or tiny-token names (e.g. OCR fragment `A.S.`) so they never match prose.
+    if not core or all(len(tok) < 2 for tok in core):
+        core = ()
     first_two = core[:2] if len(core) >= 2 else ()
     first_two_usable = bool(first_two) and any(
         tok not in _GENERIC_SINGLE_TOKENS for tok in first_two

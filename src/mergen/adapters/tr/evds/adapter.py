@@ -27,7 +27,15 @@ BASE_URL = "https://evds3.tcmb.gov.tr/igmevdsms-dis"
 DEFAULT_SERIES: tuple[tuple[str, str, PriceAdjustment], ...] = (
     ("TP.MK.F.BILESIK", "BİST 100 Fiyat Endeksi (XU100)", "raw"),
     ("TP.MK.G.BILESIK", "BİST 100 Getiri Endeksi (XU100-CFNNTLTL)", "total_return"),
+    ("TP.MK.F.BILESIK.TUM", "BİST Tüm-100 Fiyat Endeksi (XTUMY)", "raw"),
+    ("TP.MK.G.BILESIK.TUM", "BİST Tüm-100 Getiri Endeksi (XTUMY)", "total_return"),
+    ("TP.MK.G.HIZMET", "BİST Hizmetler Getiri Endeksi (XUHIZ)", "total_return"),
+    ("TP.MK.G.MALI", "BİST Mali Getiri Endeksi (XUMAL)", "total_return"),
+    ("TP.MK.G.SINAI", "BİST Sınai Getiri Endeksi (XUSIN)", "total_return"),
+    ("TP.MK.G.TEKNOLOJI", "BİST Teknoloji Getiri Endeksi (XUTEK)", "total_return"),
+    ("TP.APIFON4", "TCMB Ağırlıklı Ortalama Fonlama Maliyeti (AOFM)", "not_applicable"),
 )
+_RATE_SERIES_CODES = frozenset({"TP.APIFON4"})
 
 
 class EvdsAdapter:
@@ -174,13 +182,14 @@ class EvdsAdapter:
             created_at=raw.fetched_at,
         )
         published_at = raw.published_at or iso_date
+        is_rate = series_code in _RATE_SERIES_CODES
         obs = Observation.create(
             subject_type="entity",
             subject_id=entity.id,
-            metric_name="index_close",
+            metric_name="policy_rate_pct" if is_rate else "index_close",
             value_num=num,
-            unit="index_points",
-            currency="TRY",
+            unit="pct" if is_rate else "index_points",
+            currency=None if is_rate else "TRY",
             price_adjustment=adjustment,
             effective_date=iso_date,
             published_at=published_at,

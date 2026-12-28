@@ -14,8 +14,17 @@ import httpx
 
 from mergen.adapters.base import AdapterManifest, ParsedBatch
 from mergen.adapters.http import PoliteHttpClient
-from mergen.adapters.tr.kap.ocr import OcrRow, extract_pdr_rows, strip_java_pdf_wrapper
-from mergen.adapters.tr.kap.pdr_parser import parse_pdr_rows, validate_pdr_holdings
+from mergen.adapters.tr.kap.ocr import (
+    OcrRow,
+    _extract_digital_rows,
+    extract_pdr_rows,
+    strip_java_pdf_wrapper,
+)
+from mergen.adapters.tr.kap.pdr_parser import (
+    aggregate_pdr_holdings,
+    parse_pdr_rows,
+    validate_pdr_holdings,
+)
 from mergen.domain.errors import ConfigError, RecordValidationError
 from mergen.domain.ids import compute_content_hash
 from mergen.domain.models import (
@@ -30,15 +39,44 @@ from mergen.domain.models import (
 )
 
 BASE_URL = "https://www.kap.org.tr"
+TEFAS_DETAIL_URL = "https://www.tefas.gov.tr/tr/fund-detail/{fund_code}"
 PDR_SUBJECT_OID = "8aca490d502e34b801502e380044002b"
-# Verified KAP fund OIDs from Phase 0 discovery.
-KNOWN_FUND_OIDS: dict[str, str] = {
-    "RBH": "4028328d65442dfb0165b3cb827867e4",
-}
+_KAP_LINK_RE = re.compile(r'"kapLink"\s*:\s*"(https?://[^"]+kap\.org\.tr[^"]+)"')
+_KAP_OBJ_ID_RE = re.compile(r'"generalInfo"\s*:\s*\{\s*"objId"\s*:\s*"([0-9a-f]{32})"')
+_KAP_OBJ_FALLBACK_RE = re.compile(r"\b(40283[0-9a-f]{27})\b")
 _DOWNLOAD_LINK_RE = re.compile(
     r"/tr/api/file/download/[A-Za-z0-9]+|"
     r"https?://www\.kap\.org\.tr/tr/api/file/download/[A-Za-z0-9]+"
 )
+
+
+def resolve_kap_fund_oid(client: PoliteHttpClient, fund_code: str) -> str:
+    """Resolve ANY Turkish fund code to its KAP `objId` via TEFAS `kapLink`."""
+    code = fund_code.strip().upper()
+    tefas_resp = client.get(TEFAS_DETAIL_URL.format(fund_code=code))
+    tefas_html = tefas_resp.text.replace('\\"', '"')
+    link_match = _KAP_LINK_RE.search(tefas_html)
+    if link_match is None:
+        raise ConfigError(
+            f"TEFAS profil sayfasında {code} için KAP bağlantısı (`kapLink`) bulunamadı."
+        )
+    kap_url = link_match.group(1)
+    kap_resp = client.get(kap_url)
+    kap_html = kap_resp.text.replace('\\"', '"')
+    oid_match = _KAP_OBJ_ID_RE.search(kap_html) or _KAP_OBJ_FALLBACK_RE.search(kap_html)
+    if oid_match is None:
+        raise ConfigError(
+            f"KAP fon sayfasında {code} için `objId` bulunamadı ({kap_url})."
+        )
+    return oid_match.group(1)
+
+
+def _rows_have_section_iii(rows: list[OcrRow]) -> bool:
+    for row in rows:
+        compact = "".join(c.text for c in row.cells).upper().replace(" ", "")
+        if "III-FON" in compact or "PORTFÖYDEĞERİ" in compact or "PORTFOYDEGERI" in compact:
+            return True
+    return False
 
 
 def _period_end_date(year: int, month: int) -> str:
@@ -91,20 +129,9 @@ class KapPdrAdapter:
         del target_companies
         seen_existing = existing_ids or set()
         code = (fund_code or "RBH").strip().upper()
-        fund_oid = KNOWN_FUND_OIDS.get(code)
-        if not fund_oid:
-            raise ConfigError(
-                f"KAP PDR fundOid henüz tanımlı değil: {code} "
-                f"(bilinenler: {', '.join(sorted(KNOWN_FUND_OIDS))})"
-            )
-
         ts = fetched_at or utc_now_iso()
         # Add 35-day buffer because a month's PDR is published in the first week of next month.
         days = max(30, min(365, (until - since).days + 35))
-        list_url = (
-            f"{BASE_URL}/tr/api/disclosure/filter/FILTERYFBF/"
-            f"{fund_oid}/{PDR_SUBJECT_OID}/{days}"
-        )
         since_iso = since.isoformat()
         until_iso = until.isoformat()
 
@@ -112,6 +139,13 @@ class KapPdrAdapter:
             rate_limit_rps=self._rate_limit_rps,
             transport=self._transport,
         ) as client:
+            if on_progress:
+                on_progress(f"[tr_kap] {code} KAP fundOid çözümleniyor...")
+            fund_oid = resolve_kap_fund_oid(client, code)
+            list_url = (
+                f"{BASE_URL}/tr/api/disclosure/filter/FILTERYFBF/"
+                f"{fund_oid}/{PDR_SUBJECT_OID}/{days}"
+            )
             list_resp = client.get(list_url)
             items = list_resp.json()
             if not isinstance(items, list):
@@ -154,12 +188,6 @@ class KapPdrAdapter:
                 matches = sorted(set(_DOWNLOAD_LINK_RE.findall(detail_resp.text)))
                 if not matches:
                     continue
-                pdf_url = matches[0]
-                if pdf_url.startswith("/"):
-                    pdf_url = f"{BASE_URL}{pdf_url}"
-
-                pdf_resp = client.get(pdf_url)
-                clean_pdf = strip_java_pdf_wrapper(pdf_resp.content)
 
                 def _report_ocr(
                     msg: str,
@@ -170,7 +198,49 @@ class KapPdrAdapter:
                     if on_progress:
                         on_progress(f"[tr_kap] {_i}/{_t} {_d} {msg}")
 
-                method, page_count, rows = extract_pdr_rows(clean_pdf, on_progress=_report_ocr)
+                # Some funds attach multiple PDFs (e.g. sales table + PDR table).
+                # When multiple links exist, probe native text to pick the III-FON report.
+                chosen_pdf_url = ""
+                chosen_pdf_bytes = b""
+                method = ""
+                page_count = 0
+                rows: list[OcrRow] = []
+
+                if len(matches) == 1:
+                    chosen_pdf_url = (
+                        f"{BASE_URL}{matches[0]}" if matches[0].startswith("/") else matches[0]
+                    )
+                    chosen_pdf_bytes = strip_java_pdf_wrapper(client.get(chosen_pdf_url).content)
+                    method, page_count, rows = extract_pdr_rows(
+                        chosen_pdf_bytes, on_progress=_report_ocr
+                    )
+                else:
+                    fallback_url = ""
+                    fallback_bytes = b""
+                    for cand in matches:
+                        cand_url = f"{BASE_URL}{cand}" if cand.startswith("/") else cand
+                        cand_bytes = strip_java_pdf_wrapper(client.get(cand_url).content)
+                        if not fallback_url:
+                            fallback_url, fallback_bytes = cand_url, cand_bytes
+                        try:
+                            cand_pages, dig_rows = _extract_digital_rows(cand_bytes)
+                        except Exception:  # noqa: BLE001
+                            cand_pages, dig_rows = 0, []
+                        if dig_rows and _rows_have_section_iii(dig_rows):
+                            chosen_pdf_url = cand_url
+                            chosen_pdf_bytes = cand_bytes
+                            method = "pdfplumber"
+                            page_count = cand_pages
+                            rows = dig_rows
+                            break
+                    if not rows:
+                        chosen_pdf_url, chosen_pdf_bytes = fallback_url, fallback_bytes
+                        method, page_count, rows = extract_pdr_rows(
+                            chosen_pdf_bytes, on_progress=_report_ocr
+                        )
+
+                pdf_url = chosen_pdf_url
+                clean_pdf = chosen_pdf_bytes
 
                 payload = json.dumps(
                     {
@@ -220,8 +290,9 @@ class KapPdrAdapter:
             raise RecordValidationError("KAP PDR kaydında zorunlu alanlar eksik.")
 
         ocr_rows = [OcrRow.from_dict(r) for r in raw_rows if isinstance(r, dict)]
-        holdings, group_totals = parse_pdr_rows(ocr_rows)
-        validate_pdr_holdings(holdings, group_totals)
+        raw_holdings, group_totals = parse_pdr_rows(ocr_rows)
+        validate_pdr_holdings(raw_holdings, group_totals)
+        holdings = aggregate_pdr_holdings(raw_holdings)
 
         fund_entity = Entity.create(
             entity_type="fund",

@@ -193,6 +193,19 @@ def test_kap_pdr_sync_parse_and_snapshot_edge_closing(
 
     def handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
+        if "/tr/fund-detail/RBH" in url:
+            return httpx.Response(
+                200,
+                text=(
+                    '{"profilData":{"kapLink":'
+                    '"https://www.kap.org.tr/tr/fon-bilgileri/genel/rbh-test"}}'
+                ),
+            )
+        if "/tr/fon-bilgileri/genel/rbh-test" in url:
+            return httpx.Response(
+                200,
+                text='{"generalInfo":{"objId":"4028328d65442dfb0165b3cb827867e4"}}',
+            )
         if "/filter/FILTERYFBF/" in url:
             return httpx.Response(200, json=list_payload)
         if url.endswith("/tr/Bildirim/2001"):
