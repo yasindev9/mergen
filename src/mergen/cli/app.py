@@ -24,12 +24,19 @@ from mergen.i18n import (
     t,
 )
 from mergen.pipeline import (
+    add_manual_alias,
+    clear_fund,
     clear_workspace,
+    decide_review,
+    list_aliases,
     list_funds,
+    list_reviews,
     parse_since_arg,
     run_analyze,
     run_parse,
     run_sync,
+    scan_review_candidates,
+    unmerge_alias,
 )
 from mergen.storage import init_database
 
@@ -39,6 +46,12 @@ app = typer.Typer(
     no_args_is_help=False,
     add_completion=False,
 )
+review_app = typer.Typer(
+    name="review",
+    help="Belirsiz varlık eşleşmelerini, unmerge ve manuel ISIN→ticker düzeltmelerini yönetir.",
+    no_args_is_help=True,
+)
+app.add_typer(review_app, name="review")
 console = Console()
 
 
@@ -66,12 +79,12 @@ def _render_help() -> None:
         ("mergen sync [2026/06] [--fund RBH]", ready, t("help.desc_sync")),
         ("mergen parse [--reparse]", ready, t("help.desc_parse")),
         ("mergen funds", ready, t("help.desc_funds")),
-        ("mergen clear [--parse] [--yes]", ready, t("help.desc_clear")),
+        ("mergen clear [--parse | --fund KOD] [--yes]", ready, t("help.desc_clear")),
         ("mergen language [--list] [--set tr|en]", ready, t("help.desc_language")),
         ("mergen analyze RBH [6m]", ready, t("help.desc_analyze")),
         (
-            "mergen review list|approve|unmerge",
-            f"[dim]{t('common.status_phase', phase=4)}[/dim]",
+            "mergen review list|approve|reject|unmerge|alias",
+            ready,
             t("help.desc_review"),
         ),
         (
@@ -392,6 +405,13 @@ def clear_command(
         bool,
         typer.Option("--parse", help="Ham veriyi korur, yalnızca işlenmiş tabloları temizler."),
     ] = False,
+    fund: Annotated[
+        str | None,
+        typer.Option(
+            "--fund",
+            help="Ortak şirketleri koruyarak yalnızca belirtilen fonu temizler (ör. IIH).",
+        ),
+    ] = None,
     yes: Annotated[
         bool,
         typer.Option("--yes", "-y", help="Onay sorusu sormadan devam eder."),
@@ -401,7 +421,7 @@ def clear_command(
         typer.Option("--workspace", help="Özel çalışma alanı klasörü yolu."),
     ] = None,
 ) -> None:
-    """Tüm veritabanını veya yalnızca işlenmiş katmanı (`--parse`) temizler."""
+    """Tüm DB'yi, işlenmiş katmanı (`--parse`) veya tek fonu (`--fund`) temizler."""
     try:
         paths = _activate_workspace_language(workspace)
     except EngineError as exc:
@@ -409,8 +429,39 @@ def clear_command(
         console.print(f"[red]{err_prefix}[/red] {exc.message}")
         raise typer.Exit(code=1) from exc
 
+    if parse_only and fund is not None:
+        console.print(
+            f"[red]{t('common.error_prefix', code='config_error')}[/red] "
+            "--parse ve --fund birlikte kullanılamaz."
+        )
+        raise typer.Exit(code=1)
+
     if not paths.db_path.exists():
         console.print(f"[yellow]{escape(t('clear.not_found', path=paths.db_path))}[/yellow]")
+        return
+
+    if fund is not None:
+        target_code = fund.strip().upper()
+        prompt = t("clear.confirm_fund", code=target_code, path=paths.db_path)
+        if not yes and not typer.confirm(prompt, default=False):
+            console.print(f"[dim]{t('clear.cancelled')}[/dim]")
+            return
+        try:
+            fund_sum = clear_fund(paths, target_code)
+        except EngineError as exc:
+            err_prefix = t("common.error_prefix", code=exc.code)
+            console.print(f"[red]{err_prefix}[/red] {exc.message}")
+            raise typer.Exit(code=1) from exc
+        console.print(
+            Panel.fit(
+                f"[bold green]{t('clear.done_fund', code=fund_sum.fund_code)}[/bold green]\n"
+                f"{t('clear.deleted_rows', count=fund_sum.total_deleted)}\n"
+                f"{t('clear.kept_shared', count=fund_sum.kept_shared_companies)}\n"
+                f"{t('clear.deleted_orphans', count=fund_sum.orphan_companies_deleted)}",
+                title="mergen clear --fund",
+                border_style="green",
+            )
+        )
         return
 
     prompt = (
@@ -604,3 +655,179 @@ def analyze_command(
             encoding="utf-8",
         )
         console.print(f"[green]{escape(t('analyze.saved_file', path=out))}[/green]")
+
+
+@review_app.command("list")
+def review_list_command(
+    status: Annotated[
+        str,
+        typer.Option("--status", help="Durum filtresi: pending, approved, rejected, all."),
+    ] = "pending",
+    scan: Annotated[
+        bool,
+        typer.Option("--scan", help="Önce olası mükerrer şirket adaylarını tarar."),
+    ] = False,
+    workspace: Annotated[
+        Path | None,
+        typer.Option("--workspace", help="Özel çalışma alanı klasörü yolu."),
+    ] = None,
+) -> None:
+    """Belirsiz varlık eşleşmelerini listeler."""
+    chosen = status.strip().lower()
+    if chosen not in ("pending", "approved", "rejected", "all"):
+        console.print("[red]Geçersiz durum filtresi (pending, approved, rejected, all).[/red]")
+        raise typer.Exit(code=1)
+    try:
+        paths = _activate_workspace_language(workspace)
+        if scan:
+            added = scan_review_candidates(paths)
+            console.print(f"[dim]Tarama tamamlandı: {added} yeni aday eklendi.[/dim]")
+        items = list_reviews(paths, status=chosen)  # type: ignore[arg-type]
+    except EngineError as exc:
+        console.print(f"[red]{t('common.error_prefix', code=exc.code)}[/red] {exc.message}")
+        raise typer.Exit(code=1) from exc
+
+    if not items:
+        console.print(f"[dim]{t('review.empty')}[/dim]")
+        return
+
+    tbl = Table(title=t("review.title"), show_header=True, header_style="bold")
+    tbl.add_column("ID", style="cyan", no_wrap=True)
+    tbl.add_column("Sol Varlık")
+    tbl.add_column("Sağ Varlık")
+    tbl.add_column("Yöntem", no_wrap=True)
+    tbl.add_column("Skor", justify="right", no_wrap=True)
+    tbl.add_column("Durum", no_wrap=True)
+    for it in items:
+        tbl.add_row(
+            it.id,
+            f"{escape(it.left_code or '-')} · {escape(it.left_name[:28])}",
+            f"{escape(it.right_code or '-')} · {escape(it.right_name[:28])}",
+            it.match_method,
+            f"{it.match_score:.2f}",
+            it.status,
+        )
+    console.print(tbl)
+
+
+@review_app.command("approve")
+def review_approve_command(
+    review_id: Annotated[str, typer.Argument(help="Onaylanacak inceleme ID.")],
+    note: Annotated[str | None, typer.Option("--note", help="İsteğe bağlı not.")] = None,
+    workspace: Annotated[
+        Path | None,
+        typer.Option("--workspace", help="Özel çalışma alanı klasörü yolu."),
+    ] = None,
+) -> None:
+    """Belirsiz eşleşmeyi geri alınabilir `manual_review` alias ile onaylar."""
+    try:
+        paths = _activate_workspace_language(workspace)
+        item = decide_review(paths, review_id, decision="approved", note=note)
+    except EngineError as exc:
+        console.print(f"[red]{t('common.error_prefix', code=exc.code)}[/red] {exc.message}")
+        raise typer.Exit(code=1) from exc
+    console.print(f"[green]{t('review.approved', id=item.id)}[/green]")
+
+
+@review_app.command("reject")
+def review_reject_command(
+    review_id: Annotated[str, typer.Argument(help="Reddedilecek inceleme ID.")],
+    note: Annotated[str | None, typer.Option("--note", help="İsteğe bağlı not.")] = None,
+    workspace: Annotated[
+        Path | None,
+        typer.Option("--workspace", help="Özel çalışma alanı klasörü yolu."),
+    ] = None,
+) -> None:
+    """Belirsiz eşleşmeyi reddeder (kayıt silinmez)."""
+    try:
+        paths = _activate_workspace_language(workspace)
+        item = decide_review(paths, review_id, decision="rejected", note=note)
+    except EngineError as exc:
+        console.print(f"[red]{t('common.error_prefix', code=exc.code)}[/red] {exc.message}")
+        raise typer.Exit(code=1) from exc
+    console.print(f"[yellow]{t('review.rejected', id=item.id)}[/yellow]")
+
+
+@review_app.command("unmerge")
+def review_unmerge_command(
+    alias_or_review_id: Annotated[
+        str, typer.Argument(help="Pasifleştirilecek alias ID veya inceleme ID.")
+    ],
+    note: Annotated[str | None, typer.Option("--note", help="İsteğe bağlı not.")] = None,
+    workspace: Annotated[
+        Path | None,
+        typer.Option("--workspace", help="Özel çalışma alanı klasörü yolu."),
+    ] = None,
+) -> None:
+    """Birleştirilmiş bir alias kaydını veri kaybı olmadan pasifleştirir."""
+    try:
+        paths = _activate_workspace_language(workspace)
+        alias = unmerge_alias(paths, alias_or_review_id, note=note)
+    except EngineError as exc:
+        console.print(f"[red]{t('common.error_prefix', code=exc.code)}[/red] {exc.message}")
+        raise typer.Exit(code=1) from exc
+    console.print(
+        f"[green]{t('review.unmerged', id=alias.id, text=escape(alias.alias_text))}[/green]"
+    )
+
+
+@review_app.command("alias")
+def review_alias_command(
+    isin_or_code: Annotated[str, typer.Argument(help="Mevcut ISIN veya ticker (ör. EBEB0).")],
+    ticker: Annotated[str, typer.Argument(help="Doğru ticker kodu (ör. EBEBK).")],
+    name: Annotated[
+        str | None,
+        typer.Option("--name", help="İsteğe bağlı doğru şirket adı."),
+    ] = None,
+    workspace: Annotated[
+        Path | None,
+        typer.Option("--workspace", help="Özel çalışma alanı klasörü yolu."),
+    ] = None,
+) -> None:
+    """Manuel `ISIN → ticker` düzeltmesi ekler ve birincil kodu günceller."""
+    try:
+        paths = _activate_workspace_language(workspace)
+        alias = add_manual_alias(paths, isin_or_code, ticker, canonical_name=name)
+    except EngineError as exc:
+        console.print(f"[red]{t('common.error_prefix', code=exc.code)}[/red] {exc.message}")
+        raise typer.Exit(code=1) from exc
+    msg = t("review.aliased", src=escape(isin_or_code.upper()), dst=alias.alias_text)
+    console.print(f"[green]{msg}[/green]")
+
+
+@review_app.command("aliases")
+def review_aliases_command(
+    query: Annotated[str | None, typer.Option("--query", help="Kod/alias arama filtresi.")] = None,
+    show_all: Annotated[
+        bool, typer.Option("--all", help="Unmerge edilmiş pasif kayıtları da gösterir.")
+    ] = False,
+    workspace: Annotated[
+        Path | None,
+        typer.Option("--workspace", help="Özel çalışma alanı klasörü yolu."),
+    ] = None,
+) -> None:
+    """Etkin (veya tüm) varlık alias kayıtlarını listeler."""
+    try:
+        paths = _activate_workspace_language(workspace)
+        items = list_aliases(paths, query=query, include_inactive=show_all)
+    except EngineError as exc:
+        console.print(f"[red]{t('common.error_prefix', code=exc.code)}[/red] {exc.message}")
+        raise typer.Exit(code=1) from exc
+    if not items:
+        console.print("[dim]Eşleşen alias kaydı bulunamadı.[/dim]")
+        return
+    tbl = Table(title="Varlık Alias Kayıtları", show_header=True, header_style="bold")
+    tbl.add_column("ID", style="cyan", no_wrap=True)
+    tbl.add_column("Kod", no_wrap=True)
+    tbl.add_column("Alias")
+    tbl.add_column("Yöntem", no_wrap=True)
+    tbl.add_column("Durum", no_wrap=True)
+    for it in items:
+        tbl.add_row(
+            it.id,
+            escape(it.canonical_code or "-"),
+            escape(it.alias_text),
+            it.match_method,
+            "[green]aktif[/green]" if it.is_active else "[dim]pasif[/dim]",
+        )
+    console.print(tbl)

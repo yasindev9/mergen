@@ -7,10 +7,22 @@ from mergen.pipeline.analyze_service import (
     run_analyze,
 )
 from mergen.pipeline.parse_service import ParseSummary, run_parse
+from mergen.pipeline.review_service import (
+    AliasItem,
+    ReviewItem,
+    add_manual_alias,
+    decide_review,
+    list_aliases,
+    list_reviews,
+    scan_review_candidates,
+    unmerge_alias,
+)
 from mergen.pipeline.sync_service import AdapterSyncResult, SyncSummary, parse_since_arg, run_sync
 from mergen.pipeline.workspace_service import (
+    ClearFundSummary,
     ClearSummary,
     FundOverview,
+    clear_fund,
     clear_workspace,
     list_funds,
 )
@@ -18,16 +30,26 @@ from mergen.pipeline.workspace_service import (
 __all__ = [
     "AdapterHealthInfo",
     "AdapterSyncResult",
+    "AliasItem",
     "AnalyzeReport",
+    "ClearFundSummary",
     "ClearSummary",
     "FundOverview",
     "ParseSummary",
+    "ReviewItem",
     "SyncSummary",
+    "add_manual_alias",
+    "clear_fund",
     "clear_workspace",
+    "decide_review",
+    "list_aliases",
     "list_funds",
+    "list_reviews",
     "parse_since_arg",
     "report_to_dict",
     "run_analyze",
     "run_parse",
     "run_sync",
+    "scan_review_candidates",
+    "unmerge_alias",
 ]

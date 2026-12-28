@@ -65,11 +65,15 @@
   "funds.col_holdings": "Varlık",
   "clear.not_found": "Temizlenecek veritabanı bulunamadı: {path}",
   "clear.confirm_parse": "{path} içindeki tüm işlenmiş tablolar (düğüm, bağ, olay, gözlem, kanıt) silinecek ve ham kayıtlar yeniden işlenmek üzere 'pending' durumuna alınacak. Ham veriler korunur. Devam edilsin mi?",
+  "clear.confirm_fund": "{path} içindeki yalnızca {code} fonuna ait veriler silinecek; diğer fonlarla ortak şirketler, SPK ve EVDS kayıtları korunur. Devam edilsin mi?",
   "clear.confirm_all": "DİKKAT: {path} içindeki TÜM ham ve işlenmiş veriler kalıcı olarak silinecek (KAP PDR OCR çıktıları dahil — yeniden sync uzun sürebilir). config.toml ve tablo şeması korunur. Devam edilsin mi?",
   "clear.cancelled": "İşlem iptal edildi.",
   "clear.done_parse": "İşlenmiş katman temizlendi",
+  "clear.done_fund": "{code} fonu temizlendi",
   "clear.done_all": "Veritabanı sıfırlandı",
   "clear.deleted_rows": "Silinen toplam satır: {count}",
+  "clear.kept_shared": "Korunan ortak şirket sayısı: {count}",
+  "clear.deleted_orphans": "Yalnızca bu fona ait silinen şirket: {count}",
   "clear.reset_rows": "Pending durumuna alınan ham kayıt: {count}",
   "clear.kept_schema": "config.toml ve veritabanı şeması korundu.",
   "lang.title": "Arayüz Dilleri",
@@ -129,5 +133,11 @@
   "analyze.signals_anomalies": "Alışılmadık İş Günleri",
   "analyze.signals_windows": "SPK Kararları Çevresi (±{days} İş Günü · Önce → Sonra)",
   "analyze.signals_graph": "Ortak Geçen Kayıtlar",
-  "analyze.signals_note": "Ö→S = olay öncesi → sonrası · Fark = BIST 100 Getiri'ye göre fark (yalnızca takvim özeti)."
+  "analyze.signals_note": "Ö→S = olay öncesi → sonrası · Fark = BIST 100 Getiri'ye göre fark (yalnızca takvim özeti).",
+  "review.title": "Varlık İnceleme Kuyruğu",
+  "review.empty": "Bu filtreyle inceleme kaydı bulunamadı (aday taramak için `--scan` kullanın).",
+  "review.approved": "Eşleşme onaylandı ve geri alınabilir alias oluşturuldu: {id}",
+  "review.rejected": "Eşleşme reddedildi: {id}",
+  "review.unmerged": "Alias veri kaybı olmadan pasifleştirildi: {id} ({text})",
+  "review.aliased": "Manuel alias tanımlandı: {src} → {dst}"
 }

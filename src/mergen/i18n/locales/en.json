@@ -65,11 +65,15 @@
   "funds.col_holdings": "Holdings",
   "clear.not_found": "No database found to clear: {path}",
   "clear.confirm_parse": "All processed tables (entities, edges, events, observations, evidence) in {path} will be deleted and raw records will be reset to 'pending'. Raw data is preserved. Continue?",
+  "clear.confirm_fund": "Only data belonging to fund {code} in {path} will be removed; shared companies, SPK, and EVDS records are preserved. Continue?",
   "clear.confirm_all": "WARNING: ALL raw and processed data in {path} will be permanently deleted (including KAP PDR OCR payloads — re-syncing can take time). config.toml and schema are preserved. Continue?",
   "clear.cancelled": "Cancelled.",
   "clear.done_parse": "Processed layer cleared",
+  "clear.done_fund": "Fund {code} removed",
   "clear.done_all": "Database cleared",
   "clear.deleted_rows": "Total rows deleted: {count}",
+  "clear.kept_shared": "Shared companies preserved: {count}",
+  "clear.deleted_orphans": "Exclusive orphan companies deleted: {count}",
   "clear.reset_rows": "Raw records reset to pending: {count}",
   "clear.kept_schema": "config.toml and database schema were preserved.",
   "lang.title": "Interface Languages",
@@ -129,5 +133,11 @@
   "analyze.signals_anomalies": "Unusual Trading Days",
   "analyze.signals_windows": "Around SPK Events (±{days} Trading Days · Pre → Post)",
   "analyze.signals_graph": "Co-Occurring Records",
-  "analyze.signals_note": "Pre→Post around event date · Spread = vs BIST 100 Total Return (calendar summary only)."
+  "analyze.signals_note": "Pre→Post around event date · Spread = vs BIST 100 Total Return (calendar summary only).",
+  "review.title": "Entity Review Queue",
+  "review.empty": "No review items match this filter (pass `--scan` to detect candidates).",
+  "review.approved": "Match approved with reversible alias: {id}",
+  "review.rejected": "Match rejected: {id}",
+  "review.unmerged": "Alias deactivated without data loss: {id} ({text})",
+  "review.aliased": "Manual alias saved: {src} → {dst}"
 }
