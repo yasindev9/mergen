@@ -35,6 +35,18 @@ class ParseSummary:
     evidence_linked: int = 0
 
 
+def _raw_source_quality(raw: RawRecord) -> int:
+    """Rank source fidelity: digital/official text outranks OCR PDFs."""
+    if raw.adapter_id == "tr_kap":
+        try:
+            payload = json.loads(raw.payload)
+            if str(payload.get("extraction_method") or "").lower() == "rapidocr":
+                return EntityRepository.SOURCE_QUALITY_OCR
+        except (json.JSONDecodeError, TypeError):
+            return EntityRepository.SOURCE_QUALITY_OCR
+    return EntityRepository.SOURCE_QUALITY_DIGITAL
+
+
 def _select_records(
     raw_repo: RawRecordRepository,
     *,
@@ -132,8 +144,9 @@ def run_parse(
                     summary.skipped += 1
                     continue
 
+                source_q = _raw_source_quality(raw)
                 for entity in batch.entities:
-                    ent_repo.upsert(entity)
+                    ent_repo.upsert(entity, source_quality=source_q)
                     summary.entities_upserted += 1
                 for alias in batch.aliases:
                     ent_repo.add_alias(alias)

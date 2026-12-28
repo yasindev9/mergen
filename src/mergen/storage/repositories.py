@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Iterable, Sequence
 from datetime import date, timedelta
@@ -163,30 +164,100 @@ class RawRecordRepository(_BaseRepository):
 class EntityRepository(_BaseRepository):
     """Stores entities, reversible aliases, and FTS5 index entries."""
 
-    def upsert(self, entity: Entity) -> None:
-        self._exec(
+    SOURCE_QUALITY_OCR = 10
+    SOURCE_QUALITY_DIGITAL = 20
+
+    def _existing_source_quality(self, created_from_raw_id: str | None) -> int:
+        if not created_from_raw_id:
+            return self.SOURCE_QUALITY_OCR
+        raw_row = self._exec(
+            "SELECT adapter_id, payload FROM raw_records WHERE id = ?",
+            (created_from_raw_id,),
+            context="entities.source_quality",
+        ).fetchone()
+        if raw_row is None:
+            return self.SOURCE_QUALITY_OCR
+        if str(raw_row["adapter_id"]) == "tr_kap":
+            try:
+                meta = json.loads(str(raw_row["payload"]))
+                if str(meta.get("extraction_method") or "").lower() == "rapidocr":
+                    return self.SOURCE_QUALITY_OCR
+            except (json.JSONDecodeError, TypeError):
+                return self.SOURCE_QUALITY_OCR
+        return self.SOURCE_QUALITY_DIGITAL
+
+    def _has_manual_override(self, entity_id: str) -> bool:
+        row = self._exec(
             """
-            INSERT INTO entities (
-                id, entity_type, canonical_name, normalized_name,
-                primary_code, country, created_from_raw_id, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
-                canonical_name = excluded.canonical_name,
-                normalized_name = excluded.normalized_name,
-                primary_code = COALESCE(excluded.primary_code, entities.primary_code)
+            SELECT 1 FROM entity_aliases
+            WHERE source_entity_id = ?
+              AND canonical_entity_id = ?
+              AND match_method = 'manual_review'
+              AND is_active = 1
+            LIMIT 1
             """,
-            (
-                entity.id,
-                entity.entity_type,
-                entity.canonical_name,
-                entity.normalized_name,
-                entity.primary_code,
-                entity.country,
-                entity.created_from_raw_id,
-                entity.created_at,
-            ),
-            context="entities.upsert",
+            (entity_id, entity_id),
+            context="entities.manual_override",
+        ).fetchone()
+        return row is not None
+
+    def upsert(self, entity: Entity, *, source_quality: int | None = None) -> None:
+        incoming_q = (
+            source_quality if source_quality is not None else self.SOURCE_QUALITY_DIGITAL
         )
+        existing = self._exec(
+            "SELECT created_from_raw_id FROM entities WHERE id = ?",
+            (entity.id,),
+            context="entities.exists",
+        ).fetchone()
+
+        if existing is not None:
+            # Never overwrite manual user corrections or higher-quality digital text with OCR.
+            if self._has_manual_override(entity.id):
+                return
+            current_q = self._existing_source_quality(
+                str(existing["created_from_raw_id"]) if existing["created_from_raw_id"] else None
+            )
+            if incoming_q < current_q:
+                return
+            self._exec(
+                """
+                UPDATE entities
+                SET canonical_name = ?,
+                    normalized_name = ?,
+                    primary_code = COALESCE(?, primary_code),
+                    created_from_raw_id = COALESCE(?, created_from_raw_id)
+                WHERE id = ?
+                """,
+                (
+                    entity.canonical_name,
+                    entity.normalized_name,
+                    entity.primary_code,
+                    entity.created_from_raw_id,
+                    entity.id,
+                ),
+                context="entities.upsert_update",
+            )
+        else:
+            self._exec(
+                """
+                INSERT INTO entities (
+                    id, entity_type, canonical_name, normalized_name,
+                    primary_code, country, created_from_raw_id, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    entity.id,
+                    entity.entity_type,
+                    entity.canonical_name,
+                    entity.normalized_name,
+                    entity.primary_code,
+                    entity.country,
+                    entity.created_from_raw_id,
+                    entity.created_at,
+                ),
+                context="entities.upsert_insert",
+            )
         self._exec(
             "DELETE FROM entities_fts WHERE entity_id = ?",
             (entity.id,),
