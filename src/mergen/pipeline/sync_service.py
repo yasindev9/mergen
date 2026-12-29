@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 import tomllib
 from collections.abc import Callable
@@ -142,6 +143,20 @@ def _collect_target_companies_from_raw(
     ]
 
 
+_FUND_CODE_RE = re.compile(r"^[A-Z0-9]{2,6}$")
+
+
+def validate_fund_code(fund_code: str) -> str:
+    """Validate TEFAS fund code syntax before making any network calls."""
+    cleaned = fund_code.strip().upper()
+    if not _FUND_CODE_RE.match(cleaned):
+        raise ConfigError(
+            f"Geçersiz fon kodu: {fund_code!r}. "
+            "TEFAS fon kodları 2–6 harf veya rakamdan oluşmalıdır."
+        )
+    return cleaned
+
+
 def run_sync(
     paths: WorkspacePaths,
     *,
@@ -160,7 +175,19 @@ def run_sync(
     ws_cfg = config.get("workspace", {})
     adp_cfg = config.get("adapters", {})
 
-    resolved_fund = (fund_code or str(ws_cfg.get("default_fund", "RBH"))).strip().upper()
+    configured_enabled = list(adp_cfg.get("enabled", ["tr_tefas", "tr_evds"]))
+    selected_ids = adapter_ids if adapter_ids else configured_enabled
+    needs_fund = any(aid in ("tr_tefas", "tr_kap", "tr_kap_oda") for aid in selected_ids)
+    raw_fund = fund_code if fund_code is not None else str(ws_cfg.get("default_fund", ""))
+    if raw_fund.strip():
+        resolved_fund = validate_fund_code(raw_fund)
+    elif needs_fund:
+        raise ConfigError(
+            "Hedef fon belirtilmedi. Lütfen `--fund <KOD>` yazın "
+            "veya config.toml içinde `default_fund` tanımlayın."
+        )
+    else:
+        resolved_fund = "MARKET"
     resolved_since = since or parse_since_arg(str(ws_cfg.get("default_since", "2026-06-01")))
     resolved_until = until or date.today()
     if resolved_since > resolved_until:
@@ -168,8 +195,6 @@ def run_sync(
             f"Başlangıç tarihi ({resolved_since}) bitiş tarihinden ({resolved_until}) büyük olamaz."
         )
 
-    configured_enabled = list(adp_cfg.get("enabled", ["tr_tefas", "tr_evds"]))
-    selected_ids = adapter_ids if adapter_ids else configured_enabled
     rate_limits = {
         str(k): float(v) for k, v in (adp_cfg.get("rate_limits") or {}).items()
     }
@@ -344,6 +369,9 @@ def run_sync(
             summary.results.append(res)
             if on_adapter_done:
                 on_adapter_done(res)
+            # If TEFAS confirmed the fund does not exist, abort remaining adapters immediately.
+            if aid == "tr_tefas" and res.error_code == "fund_not_found":
+                break
 
         final_status: RunStatus = "degraded" if summary.overall_status == "degraded" else "ok"
         state_repo.finish_run(

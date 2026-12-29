@@ -549,15 +549,20 @@ def render_rich(
                     f"[bold]{t('analyze.signals_anomalies')}[/bold] "
                     f"[dim]· {ml.days_analyzed} gün · olağan medyan{escape(base_line)}[/dim]"
                 )
+                panel_blocks.append(
+                    "[dim]  (3 istatistik/ML yöntemi — IsolationForest, LOF, MAD — "
+                    "aynı günü sıra dışı bulursa '3 yöntem' yazar.)[/dim]"
+                )
                 top_days = [
                     pt for pt in ml.flagged_days if pt.consensus == "both_models"
                 ][:5] or list(ml.flagged_days[:5])
                 for pt in top_days:
                     votes = int(pt.iforest_flag) + int(pt.lof_flag) + int(pt.mad_overlap)
-                    tag = f"[yellow]{votes}/3[/yellow]" if votes == 3 else f"[dim]{votes}/3[/dim]"
+                    label = f"{votes} yöntem"
+                    tag = f"[yellow]{label}[/yellow]" if votes == 3 else f"[dim]{label}[/dim]"
                     drivers_clean = " · ".join(pt.drivers).replace("B TL", " bin TL")
                     panel_blocks.append(
-                        f"  {pt.effective_date}  {tag}  {escape(drivers_clean)}"
+                        f"  {pt.effective_date}  [{tag}]  {escape(drivers_clean)}"
                     )
             elif ml.status != "ok" and ml.reason:
                 panel_blocks.append(f"[dim]• {escape(ml.reason)}[/dim]")

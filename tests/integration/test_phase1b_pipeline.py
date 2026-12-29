@@ -294,6 +294,7 @@ def test_cli_help_lists_sync_and_parse() -> None:
     runner = CliRunner()
     res = runner.invoke(app, ["help"])
     assert res.exit_code == 0
-    assert "mergen sync" in res.stdout
-    assert "mergen parse" in res.stdout
-    assert "Hazır" in res.stdout
+    assert "sync <YYYY/MM>" in res.stdout
+    assert "parse [--reparse]" in res.stdout
+    assert "mcp" in res.stdout
+    assert "cls" in res.stdout

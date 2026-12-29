@@ -37,6 +37,7 @@ from mergen.pipeline import (
     clear_workspace,
     decide_review,
     import_file_drop,
+    inspect_fund_readiness,
     list_aliases,
     list_funds,
     list_reviews,
@@ -47,6 +48,7 @@ from mergen.pipeline import (
     run_sync,
     scan_review_candidates,
     unmerge_alias,
+    validate_fund_code,
 )
 from mergen.storage import init_database
 
@@ -74,38 +76,69 @@ def _activate_workspace_language(workspace: Path | None = None) -> WorkspacePath
 def _render_help() -> None:
     console.print(
         Panel.fit(
-            f"[bold cyan]mergen[/bold cyan] v{__version__}\n{t('app.tagline')}",
+            f"[bold cyan]mergen[/bold cyan] v{__version__}\n"
+            f"{t('app.tagline')}\n"
+            f"[dim]{t('help.prefix_note')}[/dim]",
             border_style="cyan",
         )
     )
-    table = Table(title=t("help.title"), show_header=True, header_style="bold")
-    table.add_column(t("help.col_cmd"), style="green")
-    table.add_column(t("help.col_status"))
-    table.add_column(t("help.col_desc"))
-    ready = f"[green]{t('common.status_ready')}[/green]"
-    rows = (
-        ("mergen init [--workspace PATH]", ready, t("help.desc_init")),
-        ("mergen help", ready, t("help.desc_help")),
-        ("mergen shell", ready, t("help.desc_shell")),
-        ("mergen sync [2026/06] [--fund RBH]", ready, t("help.desc_sync")),
-        ("mergen parse [--reparse]", ready, t("help.desc_parse")),
-        ("mergen funds", ready, t("help.desc_funds")),
-        ("mergen clear [--parse | --fund KOD] [--yes]", ready, t("help.desc_clear")),
-        ("mergen language [--list] [--set tr|en]", ready, t("help.desc_language")),
-        ("mergen analyze RBH [6m]", ready, t("help.desc_analyze")),
-        ("mergen compare RBH IIH [6m]", ready, t("help.desc_compare")),
-        ("mergen import <adapter_id>", ready, t("help.desc_import")),
+    sections: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
         (
-            "mergen review list|approve|reject|unmerge|alias",
-            ready,
-            t("help.desc_review"),
+            t("help.cat_start"),
+            (
+                ("help", t("help.desc_help")),
+                ("shell", t("help.desc_shell")),
+                ("mcp [--allow-write]", t("help.desc_mcp")),
+                ("init [--workspace PATH]", t("help.desc_init")),
+                ("demo [--out PATH]", t("help.desc_demo")),
+            ),
         ),
-        ("mergen mcp [--allow-write]", ready, t("help.desc_mcp")),
-        ("mergen demo [--out PATH]", ready, t("help.desc_demo")),
+        (
+            t("help.cat_data"),
+            (
+                ("sync <YYYY/MM> --fund <CODE>", t("help.desc_sync")),
+                ("parse [--reparse]", t("help.desc_parse")),
+                ("import <adapter_id>", t("help.desc_import")),
+            ),
+        ),
+        (
+            t("help.cat_analyze"),
+            (
+                ("funds", t("help.desc_funds")),
+                ("analyze <CODE> [6m]", t("help.desc_analyze")),
+                ("compare <CODE1> <CODE2> [6m]", t("help.desc_compare")),
+            ),
+        ),
+        (
+            t("help.cat_maintain"),
+            (
+                ("review list|approve|reject|alias", t("help.desc_review")),
+                ("clear [--parse | --fund <CODE>]", t("help.desc_clear")),
+                ("language [--list] [--set tr|en]", t("help.desc_language")),
+            ),
+        ),
+        (
+            t("help.cat_shell"),
+            (
+                ("cls", t("help.desc_cls")),
+                ("exit / quit", t("help.desc_exit")),
+            ),
+        ),
     )
-    for cmd, status, desc in rows:
-        table.add_row(cmd, status, desc)
-    console.print(table)
+    for sec_title, rows in sections:
+        table = Table(
+            title=sec_title,
+            title_justify="left",
+            show_header=True,
+            show_lines=True,
+            header_style="bold",
+            expand=True,
+        )
+        table.add_column(t("help.col_cmd"), style="green", ratio=4)
+        table.add_column(t("help.col_desc"), ratio=5)
+        for cmd, desc in rows:
+            table.add_row(cmd, desc)
+        console.print(table)
 
 
 @app.callback(invoke_without_command=True)
@@ -129,6 +162,12 @@ def shell_command(
     """Etkileşimli `mergen>` konsol kabuğunu başlatır."""
     paths = _activate_workspace_language(workspace)
     run_interactive_shell(app, console, paths, explicit_workspace=workspace)
+
+
+@app.command("cls")
+def cls_command() -> None:
+    """Terminal ekranını temizler (`clear` veritabanını temizler)."""
+    console.clear()
 
 
 @app.command("help")
@@ -332,6 +371,8 @@ def sync_command(
                 border_style="yellow",
             )
         )
+    if any(r.error_code == "fund_not_found" for r in summary.results):
+        raise typer.Exit(code=1)
     if summary.overall_status == "degraded":
         raise typer.Exit(code=2)
 
@@ -572,7 +613,7 @@ def language_command(
 def analyze_command(
     query: Annotated[
         str,
-        typer.Argument(help="Fon kodu veya adı (ör. RBH)."),
+        typer.Argument(help="Fon kodu veya adı (ör. 3 harfli TEFAS fon kodu)."),
     ],
     window: Annotated[
         str | None,
@@ -610,6 +651,10 @@ def analyze_command(
         bool,
         typer.Option("--verbose", "-v", help="Aday SPK eşleşmelerini ve teknik notları gösterir."),
     ] = False,
+    no_prompt: Annotated[
+        bool,
+        typer.Option("--no-prompt", help="Eksik veri için etkileşimli soru sormaz."),
+    ] = False,
     workspace: Annotated[
         Path | None,
         typer.Option("--workspace", help="Özel çalışma alanı klasörü yolu."),
@@ -622,6 +667,66 @@ def analyze_command(
         err_prefix = t("common.error_prefix", code="config_error")
         console.print(f"[red]{err_prefix}[/red] {t('analyze.bad_format', fmt=fmt)}")
         raise typer.Exit(code=1)
+
+    can_prompt = chosen_fmt == "rich" and not no_prompt and should_enter_shell()
+    if can_prompt and paths.db_path.exists():
+        readiness = inspect_fund_readiness(paths, query)
+        if not readiness.has_processed_data:
+            if readiness.pending_raw_count > 0:
+                if typer.confirm(
+                    f"{readiness.fund_code} için {readiness.pending_raw_count} işlenmemiş ham "
+                    "kayıt var. Analizden önce işlensin mi?",
+                    default=True,
+                ):
+                    run_parse(paths)
+            else:
+                if typer.confirm(
+                    f"{readiness.fund_code} veritabanında henüz yok. "
+                    "Şimdi TEFAS + EVDS + KAP verilerini indirip işleyelim mi?",
+                    default=False,
+                ):
+                    try:
+                        code = validate_fund_code(readiness.fund_code)
+                        sync_res = run_sync(
+                            paths,
+                            fund_code=code,
+                            on_progress=lambda msg: console.print(f"  [dim]{escape(msg)}[/dim]"),
+                        )
+                        if any(r.error_code == "fund_not_found" for r in sync_res.results):
+                            console.print(
+                                f"[red]{escape(sync_res.results[0].error_message or '')}[/red]"
+                            )
+                            raise typer.Exit(code=1)
+                        run_parse(paths)
+                    except (EngineError, ValueError) as exc:
+                        code_e = exc.code if isinstance(exc, EngineError) else "config_error"
+                        msg_e = exc.message if isinstance(exc, EngineError) else str(exc)
+                        console.print(f"[red]{t('common.error_prefix', code=code_e)}[/red] {msg_e}")
+                        raise typer.Exit(code=1) from exc
+        else:
+            if readiness.pending_raw_count > 0 and typer.confirm(
+                f"İşlenmemiş {readiness.pending_raw_count} yeni ham kayıt var. "
+                "Analizden önce işlensin mi?",
+                default=True,
+            ):
+                run_parse(paths)
+            if (
+                readiness.pdr_count > 0
+                and readiness.equity_holdings_count > 0
+                and readiness.held_oda_count == 0
+                and typer.confirm(
+                    f"{readiness.fund_code} portföy şirketleri için KAP ÖDA bildirimleri "
+                    "henüz indirilmemiş. Şimdi indirip işleyelim mi?",
+                    default=False,
+                )
+            ):
+                run_sync(
+                    paths,
+                    fund_code=readiness.fund_code,
+                    adapter_ids=["tr_kap_oda"],
+                    on_progress=lambda msg: console.print(f"  [dim]{escape(msg)}[/dim]"),
+                )
+                run_parse(paths, adapter_ids=["tr_kap_oda"])
 
     try:
         if chosen_fmt == "rich":
@@ -860,8 +965,8 @@ def review_aliases_command(
 
 @app.command("compare")
 def compare_command(
-    fund_left: Annotated[str, typer.Argument(help="İlk fon kodu (ör. RBH).")],
-    fund_right: Annotated[str, typer.Argument(help="İkinci fon kodu (ör. IIH).")],
+    fund_left: Annotated[str, typer.Argument(help="İlk fon kodu (ör. FON1).")],
+    fund_right: Annotated[str, typer.Argument(help="İkinci fon kodu (ör. FON2).")],
     window: Annotated[
         str | None,
         typer.Argument(help="Dönem kısayolu: 1m, 3m, 6m, 1y, ytd (boşsa ortak aralık)."),

@@ -14,7 +14,7 @@ DEFAULT_CONFIG_TOML = """\
 # Gizli anahtarlar (ör. TCMB_EVDS_API_KEY) proje kökündeki .env dosyasında tutulur.
 
 [workspace]
-default_fund = "RBH"
+default_fund = ""
 default_since = "2026-06-01"
 log_level = "INFO"
 

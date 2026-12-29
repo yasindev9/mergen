@@ -55,7 +55,7 @@ def test_demo_workspace_works_offline_with_analyze_compare_and_mcp(tmp_path: Pat
     assert lang_res.exit_code == 0
     help_en = runner.invoke(app, ["help", "--workspace", str(demo_dir)])
     assert help_en.exit_code == 0
-    assert "Command Workflow" in help_en.stdout
+    assert "Start & AI Agents (MCP)" in help_en.stdout
     assert "demo" in help_en.stdout
 
     # Analyze equity & money-market demo funds (no DB writes).

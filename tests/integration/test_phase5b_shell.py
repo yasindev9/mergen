@@ -29,7 +29,8 @@ def test_split_shell_args_preserves_quotes_and_windows_paths() -> None:
 def test_non_tty_bare_invocation_renders_help_without_blocking() -> None:
     res = runner.invoke(app, [])
     assert res.exit_code == 0
-    assert "mergen shell" in res.stdout
+    assert "shell" in res.stdout
+    assert "mergen>" in res.stdout
 
 
 def test_interactive_shell_dispatches_commands_and_handles_cls_mcp_and_exit(

@@ -131,33 +131,47 @@ class TefasAdapter:
         target_companies: list[dict[str, str]] | None = None,
     ) -> Iterator[RawRecord]:
         del existing_ids, target_companies
-        code = (fund_code or "RBH").strip().upper()
+        code = (fund_code or "").strip().upper()
+        if not code:
+            raise RecordValidationError(
+                "Fon kodu belirtilmedi (--fund <KOD>).",
+                code="config_error",
+            )
         ts = fetched_at or utc_now_iso()
         chunks = chunk_date_ranges(since, until, max_days=28)
 
         with self._build_client() as client:
-            # 1) Profile SSR page for ISIN, valor, risk level, and KAP link
+            # 1) Profile SSR page verifies the fund actually exists before chunked calls.
             if on_progress:
-                on_progress(f"[tr_tefas] {code} profil ve ISIN bilgisi çekiliyor...")
+                on_progress(f"[tr_tefas] {code} fon doğrulama ve profil bilgisi çekiliyor...")
             detail_url = DETAIL_URL_TEMPLATE.format(fund_code=code)
             ssr_resp = client.get(detail_url)
             profile = _extract_json_object(ssr_resp.text, "profilData")
-            if profile is not None:
-                yield RawRecord.create(
-                    adapter_id=self.manifest.id,
-                    slot="fund_data",
-                    source_record_id=f"profile:{code}",
-                    source_url=detail_url,
-                    payload_format="json",
-                    payload=json.dumps(
-                        {"kind": "profile", "data": profile},
-                        ensure_ascii=False,
-                        sort_keys=True,
-                    ),
-                    effective_date=until.isoformat(),
-                    published_at=until.isoformat(),
-                    fetched_at=ts,
+            if (
+                profile is None
+                or not str(profile.get("fonKodu") or "").strip()
+                or not str(profile.get("fonUnvan") or "").strip()
+            ):
+                raise RecordValidationError(
+                    f"TEFAS'ta böyle bir fon bulunamadı: {code}. "
+                    "Lütfen fon kodunu kontrol edin (ör. 3 harfli TEFAS kodu).",
+                    code="fund_not_found",
                 )
+            yield RawRecord.create(
+                adapter_id=self.manifest.id,
+                slot="fund_data",
+                source_record_id=f"profile:{code}",
+                source_url=detail_url,
+                payload_format="json",
+                payload=json.dumps(
+                    {"kind": "profile", "data": profile},
+                    ensure_ascii=False,
+                    sort_keys=True,
+                ),
+                effective_date=until.isoformat(),
+                published_at=until.isoformat(),
+                fetched_at=ts,
+            )
 
             # 2) Chunked daily general info + asset class allocation
             total_chunks = len(chunks)

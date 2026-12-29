@@ -3,6 +3,8 @@
 from mergen.pipeline.analyze_service import (
     AdapterHealthInfo,
     AnalyzeReport,
+    FundReadiness,
+    inspect_fund_readiness,
     report_to_dict,
     run_analyze,
 )
@@ -24,7 +26,13 @@ from mergen.pipeline.review_service import (
     scan_review_candidates,
     unmerge_alias,
 )
-from mergen.pipeline.sync_service import AdapterSyncResult, SyncSummary, parse_since_arg, run_sync
+from mergen.pipeline.sync_service import (
+    AdapterSyncResult,
+    SyncSummary,
+    parse_since_arg,
+    run_sync,
+    validate_fund_code,
+)
 from mergen.pipeline.workspace_service import (
     ClearFundSummary,
     ClearSummary,
@@ -45,6 +53,7 @@ __all__ = [
     "FileDropItemResult",
     "FileDropSummary",
     "FundOverview",
+    "FundReadiness",
     "ParseSummary",
     "ReviewItem",
     "SyncSummary",
@@ -54,6 +63,7 @@ __all__ = [
     "clear_workspace",
     "decide_review",
     "import_file_drop",
+    "inspect_fund_readiness",
     "list_aliases",
     "list_funds",
     "list_reviews",
@@ -65,4 +75,5 @@ __all__ = [
     "run_sync",
     "scan_review_candidates",
     "unmerge_alias",
+    "validate_fund_code",
 ]

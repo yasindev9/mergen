@@ -63,6 +63,126 @@ class AdapterHealthInfo:
 
 
 @dataclass(frozen=True)
+class FundReadiness:
+    """Read-only coverage check used by interactive CLI prompts before `analyze`."""
+
+    fund_code: str
+    has_processed_data: bool
+    pending_raw_count: int
+    pdr_count: int
+    equity_holdings_count: int
+    held_oda_count: int
+
+
+def inspect_fund_readiness(paths: WorkspacePaths, query: str) -> FundReadiness:
+    """Inspect whether a fund has parsed series, pending raws, and KAP ÖDA disclosures."""
+    code = query.strip().upper()
+    if not paths.db_path.exists():
+        return FundReadiness(
+            fund_code=code,
+            has_processed_data=False,
+            pending_raw_count=0,
+            pdr_count=0,
+            equity_holdings_count=0,
+            held_oda_count=0,
+        )
+
+    ro = open_readonly_connection(paths.db_path)
+    try:
+        fund_row = ro.execute(
+            """
+            SELECT id, primary_code FROM entities
+            WHERE entity_type = 'fund'
+              AND (UPPER(primary_code) = ? OR UPPER(canonical_name) LIKE ?)
+            ORDER BY id ASC LIMIT 1
+            """,
+            (code, f"%{code}%"),
+        ).fetchone()
+
+        pending_cnt = int(
+            ro.execute(
+                """
+                SELECT COUNT(*) FROM raw_records
+                WHERE parse_status = 'pending'
+                  AND (
+                    source_record_id = ?
+                    OR source_record_id LIKE ?
+                    OR source_record_id LIKE ?
+                    OR source_record_id LIKE ?
+                  )
+                """,
+                (f"profile:{code}", f"general:{code}:%", f"alloc:{code}:%", f"pdr:{code}:%"),
+            ).fetchone()[0]
+        )
+
+        if fund_row is None:
+            return FundReadiness(
+                fund_code=code,
+                has_processed_data=False,
+                pending_raw_count=pending_cnt,
+                pdr_count=0,
+                equity_holdings_count=0,
+                held_oda_count=0,
+            )
+
+        fund_id = str(fund_row["id"])
+        actual_code = str(fund_row["primary_code"] or code)
+        obs_cnt = int(
+            ro.execute(
+                "SELECT COUNT(*) FROM observations "
+                "WHERE subject_type = 'entity' AND subject_id = ?",
+                (fund_id,),
+            ).fetchone()[0]
+        )
+        pdr_cnt = int(
+            ro.execute(
+                "SELECT COUNT(*) FROM events "
+                "WHERE primary_entity_id = ? AND event_type = 'portfolio_report'",
+                (fund_id,),
+            ).fetchone()[0]
+        )
+        eq_rows = ro.execute(
+            """
+            SELECT DISTINCT e.id,
+                   (SELECT a.alias_text FROM entity_aliases a
+                    WHERE a.canonical_entity_id = e.id AND a.is_active = 1
+                      AND a.alias_text LIKE 'TR%'
+                    ORDER BY a.created_at ASC LIMIT 1) AS isin
+            FROM edges ed
+            JOIN entities e ON e.id = ed.dst_entity_id
+            WHERE ed.src_entity_id = ? AND ed.relation_type = 'HOLDS'
+            """,
+            (fund_id,),
+        ).fetchall()
+        eq_ids = [
+            str(r["id"])
+            for r in eq_rows
+            if not (r["isin"] and str(r["isin"]).startswith(_NON_EQUITY_ISIN_PREFIXES))
+        ]
+        oda_cnt = 0
+        if eq_ids:
+            ph = ",".join("?" for _ in eq_ids)
+            oda_cnt = int(
+                ro.execute(
+                    f"SELECT COUNT(*) FROM events "
+                    f"WHERE event_type = 'disclosure' AND primary_entity_id IN ({ph})",
+                    eq_ids,
+                ).fetchone()[0]
+            )
+
+        return FundReadiness(
+            fund_code=actual_code,
+            has_processed_data=obs_cnt > 0,
+            pending_raw_count=pending_cnt,
+            pdr_count=pdr_cnt,
+            equity_holdings_count=len(eq_ids),
+            held_oda_count=oda_cnt,
+        )
+    finally:
+        ro.close()
+
+
+@dataclass(frozen=True)
 class AnalyzeReport:
     """Complete read-only bundle consumed by Rich, Markdown, and JSON renderers."""
 
@@ -577,7 +697,9 @@ def run_analyze(
         warnings: list[str] = []
         for h in adapter_health:
             if h.last_error_code == "unresolved_isin" and h.last_error_message:
-                warnings.append(f"{h.adapter_id}: {h.last_error_message}")
+                warnings.append(
+                    f"{h.adapter_id} (son genel sync): {h.last_error_message}"
+                )
             elif h.health_status == "degraded":
                 warnings.append(
                     f"{h.adapter_id}: degraded ({h.last_error_code or '-'} "

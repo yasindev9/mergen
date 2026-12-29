@@ -139,7 +139,13 @@ def test_sync_state_last_record_date_never_regresses(tmp_path: Path) -> None:
             )
         if url.endswith("/dagilimSiraliGetirT"):
             return httpx.Response(200, json={"resultList": []})
-        return httpx.Response(200, text="<html></html>")
+        return httpx.Response(
+            200,
+            text=(
+                '<html><script>{"profilData":{"fonKodu":"TST",'
+                '"fonUnvan":"ÖRNEK FON","isinKodu":"TRTEST000001"}}</script></html>'
+            ),
+        )
 
     def may_handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
@@ -162,7 +168,13 @@ def test_sync_state_last_record_date_never_regresses(tmp_path: Path) -> None:
             )
         if url.endswith("/dagilimSiraliGetirT"):
             return httpx.Response(200, json={"resultList": []})
-        return httpx.Response(200, text="<html></html>")
+        return httpx.Response(
+            200,
+            text=(
+                '<html><script>{"profilData":{"fonKodu":"TST",'
+                '"fonUnvan":"ÖRNEK FON","isinKodu":"TRTEST000001"}}</script></html>'
+            ),
+        )
 
     del state
     s_dec = run_sync(
@@ -173,7 +185,7 @@ def test_sync_state_last_record_date_never_regresses(tmp_path: Path) -> None:
         adapter_ids=["tr_tefas"],
         transport=httpx.MockTransport(dec_handler),
     )
-    assert s_dec.results[0].last_record_date == "2026-12-20"
+    assert s_dec.results[0].last_record_date == "2026-12-25"
 
     s_may = run_sync(
         paths,
@@ -183,13 +195,13 @@ def test_sync_state_last_record_date_never_regresses(tmp_path: Path) -> None:
         adapter_ids=["tr_tefas"],
         transport=httpx.MockTransport(may_handler),
     )
-    assert s_may.results[0].last_record_date == "2026-12-20"
-    assert s_may.results[0].db_total == 2
+    assert s_may.results[0].last_record_date == "2026-12-25"
+    assert s_may.results[0].db_total == 3
 
     ro = open_readonly_connection(paths.db_path)
     try:
         st = SyncStateRepository(ro).get_state("tr_tefas")
-        assert st is not None and st.last_record_date == "2026-12-20"
+        assert st is not None and st.last_record_date == "2026-12-25"
     finally:
         ro.close()
 
@@ -216,13 +228,13 @@ def test_funds_and_clear_commands(tmp_path: Path) -> None:
     assert funds[0].observation_count == 6
 
     runner = CliRunner()
-    help_res = runner.invoke(app, ["help"])
+    help_res = runner.invoke(app, ["help", "--workspace", str(paths.root)])
     assert help_res.exit_code == 0
     assert "Yatırım fonları ve şirket bildirimleri için yerel veri ve analiz aracı" in (
         help_res.stdout
     )
-    assert "mergen funds" in help_res.stdout
-    assert "mergen clear" in help_res.stdout
+    assert "funds" in help_res.stdout
+    assert "clear [--parse | --fund <CODE>]" in help_res.stdout
 
     funds_res = runner.invoke(app, ["funds", "--workspace", str(paths.root)])
     assert funds_res.exit_code == 0

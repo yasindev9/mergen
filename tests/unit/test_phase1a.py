@@ -253,7 +253,7 @@ def test_cli_init_and_help(tmp_path: Path) -> None:
 
     res_help = runner.invoke(app, ["help"])
     assert res_help.exit_code == 0
-    assert "mergen init" in res_help.stdout
+    assert "init [--workspace PATH]" in res_help.stdout
 
     res_init_1 = runner.invoke(app, ["init", "--workspace", str(ws)])
     assert res_init_1.exit_code == 0

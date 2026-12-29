@@ -58,7 +58,7 @@ def test_set_language_preserves_existing_toml_comments(tmp_path: Path) -> None:
     raw = cfg.read_text(encoding="utf-8")
     assert "# mergen yerel çalışma alanı" in raw
     parsed = tomllib.loads(raw)
-    assert parsed["workspace"]["default_fund"] == "RBH"
+    assert parsed["workspace"]["default_fund"] == ""
     assert parsed["ui"]["language"] == "en"
 
     # Legacy config without [ui] section gets [ui] appended cleanly.
