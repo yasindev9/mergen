@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Iterator
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -82,11 +82,21 @@ class EvdsAdapter:
         on_progress: Callable[[str], None] | None = None,
         target_companies: list[dict[str, str]] | None = None,
     ) -> Iterator[RawRecord]:
-        del fund_code, existing_ids, target_companies  # Shared index series.
+        del fund_code, target_companies  # Shared index series.
+        seen_existing = existing_ids or set()
         api_key = self._require_api_key()
         ts = fetched_at or utc_now_iso()
-        start_str = since.strftime("%d-%m-%Y")
-        end_str = until.strftime("%d-%m-%Y")
+
+        # Index existing ISO dates per series for fast incremental skipping.
+        dates_by_series: dict[str, list[date]] = {}
+        for sid in seen_existing:
+            if ":" not in sid:
+                continue
+            s_code, raw_d = sid.rsplit(":", 1)
+            try:
+                dates_by_series.setdefault(s_code, []).append(date.fromisoformat(raw_d))
+            except ValueError:
+                continue
 
         with PoliteHttpClient(
             rate_limit_rps=self._rate_limit_rps,
@@ -96,11 +106,39 @@ class EvdsAdapter:
         ) as client:
             total_series = len(self._series)
             for idx, (series_code, series_name, adjustment) in enumerate(self._series, start=1):
+                eff_since = since
+                eff_until = until
+                existing_dates = dates_by_series.get(series_code)
+                if existing_dates:
+                    earliest = min(existing_dates)
+                    latest = max(existing_dates)
+                    if earliest <= since + timedelta(days=5):
+                        if latest >= until:
+                            if on_progress:
+                                on_progress(
+                                    f"[tr_evds] {idx}/{total_series} {series_code} "
+                                    "zaten mevcut, atlandı"
+                                )
+                            continue
+                        if latest >= since:
+                            eff_since = latest + timedelta(days=1)
+                    elif latest >= until and earliest > since:
+                        eff_until = earliest - timedelta(days=1)
+
+                if eff_since > eff_until:
+                    if on_progress:
+                        on_progress(
+                            f"[tr_evds] {idx}/{total_series} {series_code} zaten mevcut, atlandı"
+                        )
+                    continue
+
                 if on_progress:
                     on_progress(
                         f"[tr_evds] {idx}/{total_series} {series_code} "
-                        f"({since.isoformat()} → {until.isoformat()}) çekiliyor..."
+                        f"({eff_since.isoformat()} → {eff_until.isoformat()}) çekiliyor..."
                     )
+                start_str = eff_since.strftime("%d-%m-%Y")
+                end_str = eff_until.strftime("%d-%m-%Y")
                 url = (
                     f"{BASE_URL}/series={series_code}"
                     f"&startDate={start_str}&endDate={end_str}&type=json"

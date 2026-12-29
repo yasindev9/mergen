@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Iterator
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -87,6 +87,27 @@ def _to_float(value: Any, *, field_name: str) -> float:
     return num
 
 
+def _chunk_covered_in_existing(
+    existing_ids: set[str],
+    fund_code: str,
+    chunk_start: date,
+    chunk_end: date,
+) -> bool:
+    """Return True when a historical chunk already has >=80% of weekdays in both feeds."""
+    weekdays = [
+        chunk_start + timedelta(days=offset)
+        for offset in range((chunk_end - chunk_start).days + 1)
+        if (chunk_start + timedelta(days=offset)).weekday() < 5
+    ]
+    if not weekdays:
+        return True
+    gen_hits = sum(1 for d in weekdays if f"general:{fund_code}:{d.isoformat()}" in existing_ids)
+    alloc_hits = sum(1 for d in weekdays if f"alloc:{fund_code}:{d.isoformat()}" in existing_ids)
+    # Require >= 80% coverage to tolerate 1–2 day public holidays while catching partial runs.
+    min_needed = max(1, int(len(weekdays) * 0.8))
+    return gen_hits >= min_needed and alloc_hits >= min_needed
+
+
 class TefasAdapter:
     """Fetches fund price, AUM, investor count, asset mix, and ISIN profile from TEFAS."""
 
@@ -130,7 +151,8 @@ class TefasAdapter:
         on_progress: Callable[[str], None] | None = None,
         target_companies: list[dict[str, str]] | None = None,
     ) -> Iterator[RawRecord]:
-        del existing_ids, target_companies
+        del target_companies
+        seen_existing = existing_ids or set()
         code = (fund_code or "").strip().upper()
         if not code:
             raise RecordValidationError(
@@ -175,7 +197,18 @@ class TefasAdapter:
 
             # 2) Chunked daily general info + asset class allocation
             total_chunks = len(chunks)
+            fresh_cutoff = until - timedelta(days=5)
             for idx, (chunk_start, chunk_end) in enumerate(chunks, start=1):
+                if chunk_end < fresh_cutoff and _chunk_covered_in_existing(
+                    seen_existing, code, chunk_start, chunk_end
+                ):
+                    if on_progress:
+                        on_progress(
+                            f"[tr_tefas] {idx}/{total_chunks} "
+                            f"({chunk_start.isoformat()} → {chunk_end.isoformat()}) "
+                            "zaten mevcut, atlandı"
+                        )
+                    continue
                 if on_progress:
                     on_progress(
                         f"[tr_tefas] {idx}/{total_chunks} "
