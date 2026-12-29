@@ -435,7 +435,9 @@ class TefasAdapter:
             if key in _ALLOC_META_KEYS or val is None:
                 continue
             num = _to_float(val, field_name=key)
-            if num < 0 or num > 105:
+            # Leveraged / serbest funds may hold negative repo/short legs (e.g. r=-7.61%)
+            # offsetting gross asset weights >100% so the net total stays near 100%.
+            if num < -200 or num > 300:
                 raise RecordValidationError(f"Geçersiz varlık dağılımı oranı ({key}): {num}")
             total_pct += num
             parts.append(f"{key}={num}")
@@ -458,7 +460,7 @@ class TefasAdapter:
 
         if not observations:
             return ParsedBatch(skipped_reason="all_allocations_null")
-        if total_pct > 105.0:
+        if total_pct < -5.0 or total_pct > 105.0:
             raise RecordValidationError(f"Varlık dağılım toplamı sınırı aştı: {total_pct:.2f}")
 
         return ParsedBatch(

@@ -277,28 +277,43 @@ def parse_pdr_rows(rows: list[OcrRow]) -> tuple[list[PdrHolding], dict[str, floa
             c.x_ratio >= 0.85 and _parse_number(c.text) is not None for c in row.cells
         )
         if not has_right_nums:
+            already_parsed_same_isin = False
             for direction in (-1, 1):
                 found_nb = False
-                for dist in range(1, 6):
+                for dist in range(1, 12):
                     nb_idx = idx + (direction * dist)
                     if not (0 <= nb_idx < len(ordered_rows)):
                         break
                     nb = ordered_rows[nb_idx]
-                    if nb.page != row.page or abs(nb.y_ratio - row.y_ratio) > 0.04:
+                    if nb.page != row.page or abs(nb.y_ratio - row.y_ratio) > 0.09:
                         break
                     nb_joined = " ".join(c.text for c in nb.cells).upper().replace(" ", "")
-                    # Never cross another ISIN row or a total/header boundary.
-                    if _ISIN_RE.search(nb_joined) or "TOPLAM" in nb_joined:
+                    # Never cross a total boundary or another security's ISIN row.
+                    # If the neighbor already carries this same ISIN AND its own numbers
+                    # (e.g. `<ISIN>_Rep.`), skip this wrapped continuation line to avoid
+                    # double-counting the exact same lot.
+                    if "TOPLAM" in nb_joined:
+                        break
+                    nb_isins = {
+                        _repair_isin_ocr(m.group("isin"))
+                        for m in _ISIN_RE.finditer(nb_joined)
+                    }
+                    if nb_isins and nb_isins != {isin_code}:
                         break
                     if any(
                         c.x_ratio >= 0.85 and _parse_number(c.text) is not None
                         for c in nb.cells
                     ):
-                        source_num_row = nb
+                        if nb_isins == {isin_code}:
+                            already_parsed_same_isin = True
+                        else:
+                            source_num_row = nb
                         found_nb = True
                         break
                 if found_nb:
                     break
+            if already_parsed_same_isin:
+                continue
 
         left_cells = [
             c.text
@@ -414,12 +429,13 @@ def validate_pdr_holdings(
     if not holdings:
         raise RecordValidationError("PDR tablosundan hiç ISIN'li pozisyon çıkarılamadı.")
 
-    # Reject net-negative positions after netting pending T+2 sell lots per ISIN.
+    # Allow net short / repo liability legs used by leveraged & serbest funds
+    # while still catching impossible OCR magnitudes; total_ftd must stay near 100%.
     netted_ftd: dict[str, float] = {}
     for h in holdings:
         netted_ftd[h.isin] = netted_ftd.get(h.isin, 0.0) + h.ftd_pct
     for isin, net_pct in netted_ftd.items():
-        if net_pct < -0.05 or net_pct > 100.05:
+        if net_pct < -100.05 or net_pct > 200.05:
             raise RecordValidationError(
                 f"ISIN netleştirme sonrası geçersiz FTD (%) ({isin}): {net_pct:.2f}"
             )
