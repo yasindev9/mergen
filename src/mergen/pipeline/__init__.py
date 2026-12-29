@@ -7,6 +7,7 @@ from mergen.pipeline.analyze_service import (
     run_analyze,
 )
 from mergen.pipeline.compare_service import run_compare
+from mergen.pipeline.demo_service import DemoSummary, build_demo_workspace
 from mergen.pipeline.file_drop_service import (
     FileDropItemResult,
     FileDropSummary,
@@ -40,6 +41,7 @@ __all__ = [
     "AnalyzeReport",
     "ClearFundSummary",
     "ClearSummary",
+    "DemoSummary",
     "FileDropItemResult",
     "FileDropSummary",
     "FundOverview",
@@ -47,6 +49,7 @@ __all__ = [
     "ReviewItem",
     "SyncSummary",
     "add_manual_alias",
+    "build_demo_workspace",
     "clear_fund",
     "clear_workspace",
     "decide_review",

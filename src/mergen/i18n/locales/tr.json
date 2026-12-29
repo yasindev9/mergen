@@ -21,6 +21,7 @@
   "help.desc_import": "imports/ klasöründeki CSV/JSON/XLSX/PDF dosyalarını içeri alır",
   "help.desc_review": "Belirsiz varlık eşleşmelerini yönetir",
   "help.desc_mcp": "Yerel stdio MCP (varsayılan salt okunur; opt-in --allow-write)",
+  "help.desc_demo": "Kurgusal veriyle internetsiz demo çalışma alanı kurar",
   "init.new_done": "Yeni kurulum tamamlandı",
   "init.already_done": "Çalışma alanı zaten kurulu",
   "init.no_migrations": "yok (şema güncel)",
@@ -148,5 +149,7 @@
   "compare.sec_shared": "Ortak Kıymetler (En Yüksekten)",
   "compare.sec_unique": "Ayrışan Ana Kalemler",
   "import.empty": "İçeri alınacak desteklenen dosya bulunamadı: {path}",
-  "import.summary": "Özet: {imp} alındı, {dup} mükerrer atlandı, {fail} hatalı ({rows} yeni ham kayıt)."
+  "import.summary": "Özet: {imp} alındı, {dup} mükerrer atlandı, {fail} hatalı ({rows} yeni ham kayıt).",
+  "demo.done": "Sentetik demo çalışma alanı hazır (gerçek piyasa verisi içermez)",
+  "demo.try_next": "Hemen deneyebilirsin:"
 }

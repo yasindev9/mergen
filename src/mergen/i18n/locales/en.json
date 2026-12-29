@@ -21,6 +21,7 @@
   "help.desc_import": "Import CSV/JSON/XLSX/PDF files dropped under imports/",
   "help.desc_review": "Manage ambiguous entity match reviews",
   "help.desc_mcp": "Local stdio MCP (read-only default; opt-in --allow-write)",
+  "help.desc_demo": "Create an offline demo workspace with fictional synthetic data",
   "init.new_done": "Fresh workspace initialized",
   "init.already_done": "Workspace already initialized",
   "init.no_migrations": "none (schema up to date)",
@@ -148,5 +149,7 @@
   "compare.sec_shared": "Shared Holdings (Top Overlap)",
   "compare.sec_unique": "Largest Unique Holdings",
   "import.empty": "No supported drop files found under: {path}",
-  "import.summary": "Summary: {imp} imported, {dup} duplicate skipped, {fail} failed ({rows} new raw records)."
+  "import.summary": "Summary: {imp} imported, {dup} duplicate skipped, {fail} failed ({rows} new raw records).",
+  "demo.done": "Synthetic demo workspace ready (contains zero real market data)",
+  "demo.try_next": "Try these commands:"
 }

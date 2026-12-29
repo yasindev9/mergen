@@ -31,6 +31,7 @@ from mergen.i18n import (
 from mergen.mcp_server import run_mcp_server
 from mergen.pipeline import (
     add_manual_alias,
+    build_demo_workspace,
     clear_fund,
     clear_workspace,
     decide_review,
@@ -97,11 +98,8 @@ def _render_help() -> None:
             ready,
             t("help.desc_review"),
         ),
-        (
-            "mergen mcp [--allow-write]",
-            ready,
-            t("help.desc_mcp"),
-        ),
+        ("mergen mcp [--allow-write]", ready, t("help.desc_mcp")),
+        ("mergen demo [--out PATH]", ready, t("help.desc_demo")),
     )
     for cmd, status, desc in rows:
         table.add_row(cmd, status, desc)
@@ -1036,3 +1034,48 @@ def mcp_command(
     except EngineError as exc:
         console.print(f"[red]{t('common.error_prefix', code=exc.code)}[/red] {exc.message}")
         raise typer.Exit(code=1) from exc
+
+
+@app.command("demo")
+def demo_command(
+    out: Annotated[
+        Path | None,
+        typer.Option(
+            "--out",
+            help="Sentetik demo çalışma alanı klasörü (varsayılan: <workspace>/demo).",
+        ),
+    ] = None,
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="Var olan demo workspace.db dosyasının üzerine yazar."),
+    ] = False,
+    workspace: Annotated[
+        Path | None,
+        typer.Option("--workspace", help="Özel çalışma alanı klasörü yolu."),
+    ] = None,
+) -> None:
+    """Tamamen kurgusal/sentetik veriyle internetsiz demo çalışma alanı kurar."""
+    try:
+        base_paths = _activate_workspace_language(workspace)
+        target = out if out is not None else (base_paths.root / "demo")
+        summary = build_demo_workspace(target, force=force)
+    except EngineError as exc:
+        console.print(f"[red]{t('common.error_prefix', code=exc.code)}[/red] {exc.message}")
+        raise typer.Exit(code=1) from exc
+
+    demo_path = escape(str(summary.workspace_dir))
+    console.print(
+        Panel.fit(
+            f"[bold green]{t('demo.done')}[/bold green]\n\n"
+            f"Klasör : {demo_path}\n"
+            f"Fonlar : {', '.join(summary.funds)} ({summary.trading_days} iş günü, "
+            f"{summary.snapshots} PDR)\n"
+            f"Kayıt  : {summary.observations_created} gözlem, {summary.events_created} olay\n\n"
+            f"[cyan]{t('demo.try_next')}[/cyan]\n"
+            f"  mergen analyze DEMO1 --workspace \"{demo_path}\"\n"
+            f"  mergen compare DEMO1 DEMO2 --workspace \"{demo_path}\"\n"
+            f"  mergen mcp --workspace \"{demo_path}\"",
+            title="mergen demo",
+            border_style="green",
+        )
+    )
