@@ -510,7 +510,14 @@ def render_rich(
                         and n.portfolio_context
                         and n.portfolio_context != last_ctx
                     ):
-                        ctx_style = "yellow" if "çıkmıştı" in n.portfolio_context else "dim"
+                        if "çıkmıştı" in n.portfolio_context:
+                            ctx_style = "yellow"
+                        elif ch.is_fund and n.portfolio_context.startswith("Doğrudan ") and (
+                            "yer alıyor" in n.portfolio_context
+                        ):
+                            ctx_style = "cyan"
+                        else:
+                            ctx_style = "dim"
                         item_node.add(f"[{ctx_style}]↳ {escape(n.portfolio_context)}[/{ctx_style}]")
                         last_ctx = n.portfolio_context
                     if n.snippet:

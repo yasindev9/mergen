@@ -38,7 +38,7 @@ _ALPHA_ITEM_RE = re.compile(r"^(?P<alpha>[a-zçğıöşü])\)\s+(?P<rest>.+)$")
 _FOOTER_RULE_RE = re.compile(r"^_{10,}$")
 _PAGE_NUMBER_RE = re.compile(r"^\d{1,3}$")
 _PAGE_MARKER_RE = re.compile(r"^=== SAYFA \d+ ===$")
-_MAX_EXCERPT_LEN = 2500
+_MAX_EXCERPT_LEN = 20_000
 
 
 @dataclass(frozen=True)

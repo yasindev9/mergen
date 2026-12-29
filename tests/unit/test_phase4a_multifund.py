@@ -41,6 +41,19 @@ def test_resolve_kap_fund_oid_dynamic_and_missing_link() -> None:
                 200,
                 text='{"generalInfo":{"objId":"4028328d111122223333444455556666","fundType":"SYF"}}',
             )
+        if "/tr/fund-detail/BBB" in url:
+            return httpx.Response(
+                200,
+                text=(
+                    '{"profilData":{"kapLink":'
+                    '"https://www.kap.org.tr/tr/fon-bilgileri/genel/bbb-yabanci-fon"}}'
+                ),
+            )
+        if "/tr/fon-bilgileri/genel/bbb-yabanci-fon" in url:
+            return httpx.Response(
+                200,
+                text='{"generalInfo":{"objId":"33E5FED7E77300EAE0530A4A622B2AEA","fundType":"SYF"}}',
+            )
         if "/tr/fund-detail/ZZZ" in url:
             return httpx.Response(200, text="<html>no link here</html>")
         return httpx.Response(404)
@@ -50,6 +63,7 @@ def test_resolve_kap_fund_oid_dynamic_and_missing_link() -> None:
         transport=httpx.MockTransport(handler),
     ) as client:
         assert resolve_kap_fund_oid(client, "AAA") == "4028328d111122223333444455556666"
+        assert resolve_kap_fund_oid(client, "BBB") == "33E5FED7E77300EAE0530A4A622B2AEA"
         with pytest.raises(ConfigError):
             resolve_kap_fund_oid(client, "ZZZ")
 

@@ -605,3 +605,99 @@ def test_spk_table_normalization_math_guard_and_precedence() -> None:
     assert sub_snip.startswith("…b) Örnek Mağaza")
     assert "Örnek Kişi" not in sub_snip
 
+
+def test_cross_founder_fuzzy_rejection_and_direct_fund_scope() -> None:
+    """Prevent `TEB Portföy` <-> `TERA Portföy` leaks and preserve direct fund SPK notes."""
+    fund_a = ChainTarget(
+        "f_aaa",
+        "AAA",
+        "ALFA PORTFÖY BİRİNCİ SERBEST FON",
+        is_fund=True,
+    )
+    fund_short = ChainTarget(
+        "f_bbb",
+        "BBB",
+        "TERA PORTFÖY BİRİNCİ SERBEST FON",
+        is_fund=True,
+    )
+    # Different founder sharing generic words `PORTFOY BIRINCI` must NEVER match.
+    assert (
+        match_spk_event_to_target(
+            event_text="TEB Portföy Birinci Hisse Senedi Fonu birleşme talebi onaylandı.",
+            target=fund_short,
+        )
+        is None
+    )
+    assert (
+        match_spk_event_to_target(
+            event_text=(
+                "Dönüşüm Sonrası Fonun Ünvanı: TEB Portföy Kıymetli Madenler Fon Sepeti Fonu"
+            ),
+            target=fund_short,
+        )
+        is None
+    )
+    # Distinct 4+ char brand name sharing `PORTFOY BIRINCI` must also stay rejected.
+    assert (
+        match_spk_event_to_target(
+            event_text="Bulls Portföy Birinci Serbest Fon izahname onayı.",
+            target=fund_a,
+        )
+        is None
+    )
+    # Genuine typo on 5+ char leading token still matches cleanly.
+    typo_hit = match_spk_event_to_target(
+        event_text="Enerjisa Enerji AŞ tahvil ihracı onaylandı.",
+        target=ChainTarget("c_en", "ENR", "ENERJISA ENERJİ A.Ş."),
+    )
+    assert typo_hit is not None and typo_hit.status == "matched"
+
+    # Mixed PYŞ-wide + direct fund mention: clear branch-level `scope_label` and keep
+    # per-item factual context notes accurately separated (no hardcoded fund subtype!).
+    pys_ev = RawEventInput(
+        event_id="ev_pys",
+        entity_id=None,
+        event_type="bulletin_item",
+        effective_date="2026-09-01",
+        published_at="2026-09-01",
+        fetched_at="2026-12-26",
+        title="SPK 2026/60 · A.1 Duyuru",
+        summary="Alfa Portföy Yönetimi AŞ kuruluş izni.",
+        source_url="https://spk.example/60.pdf",
+        raw_excerpt="Alfa Portföy Yönetimi AŞ yeni fon kuruluş izni verildi.",
+    )
+    long_list_text = (
+        "Alfa Portföy Yönetimi AŞ'nin kurucusu olduğu fonların tasfiyesine karar verilmiştir. "
+        + ("99 ÖRNEK DİĞER PORTFÖY DEĞİŞKEN FONU " * 90)
+        + "126 ALFA PORTFÖY BİRİNCİ SERBEST FON 127 BAŞKA FONU"
+    )
+    direct_ev = RawEventInput(
+        event_id="ev_dir",
+        entity_id=None,
+        event_type="bulletin_item",
+        effective_date="2026-09-17",
+        published_at="2026-09-17",
+        fetched_at="2026-12-26",
+        title="SPK 2026/61 · A.1 Tasfiye Esasları",
+        summary="Tasfiye usul ve esasları belirlendi.",
+        source_url="https://spk.example/61.pdf",
+        raw_excerpt=long_list_text,
+    )
+    chains, _ = build_event_chains(
+        fund_target=fund_a,
+        companies=[],
+        snapshot_diffs=[],
+        latest_holdings={},
+        disclosures=[],
+        spk_events=[pys_ev, direct_ev],
+    )
+    fund_chain = next(c for c in chains if c.is_fund)
+    assert fund_chain.scope_label is None
+    by_date = {n.date: n for n in fund_chain.nodes}
+    assert by_date["2026-09-01"].scope_label is not None
+    assert "başka bir fon/işlem" in (by_date["2026-09-01"].portfolio_context or "")
+    assert by_date["2026-09-17"].scope_label is None
+    assert "Doğrudan AAA fonu bu maddede yer alıyor." == by_date["2026-09-17"].portfolio_context
+    # Snippet anchors right on the specific fund line rather than paragraph 1.
+    assert "126 ALFA PORTFÖY BİRİNCİ SERBEST FON" in (by_date["2026-09-17"].snippet or "")
+

@@ -1254,14 +1254,25 @@ def _build_highlights(
             + " (yalnızca tarih sırasıdır, neden-sonuç yorumu değildir)."
         )
 
-    # 5) Asset manager note if fund-level match refers to PYŞ
+    # 5) Asset manager vs direct fund-name SPK mention note
     for ch in chains:
-        if ch.is_fund and ch.scope_label:
+        if not ch.is_fund:
+            continue
+        if ch.scope_label:
             bullets.append(
                 f"{fund_code} altındaki SPK maddesi doğrudan bu fonu değil, "
                 f"{ch.scope_label} kapsamındaki diğer fon/işlemleri ilgilendirebilir."
             )
-            break
+        else:
+            direct_cnt = sum(
+                1 for n in ch.nodes if n.node_type == "spk_matched" and n.scope_label is None
+            )
+            if direct_cnt > 0:
+                bullets.append(
+                    f"{fund_code} fonunun adı {direct_cnt} SPK karar/duyuru maddesinde "
+                    "doğrudan geçiyor."
+                )
+        break
 
     return bullets
 

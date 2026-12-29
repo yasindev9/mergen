@@ -178,6 +178,27 @@ _GENERIC_SINGLE_TOKENS = frozenset(
         "URUNLERI",
         "SERTIFIKASI",
         "NATUREL",
+        "FON",
+        "FONU",
+        "SEMSIYE",
+        "BIRINCI",
+        "IKINCI",
+        "UCUNCU",
+        "DORDUNCU",
+        "BESINCI",
+        "SERBEST",
+        "HISSE",
+        "SENEDI",
+        "YONETIM",
+        "DEGISKEN",
+        "PARA",
+        "PIYASASI",
+        "KIYMETLI",
+        "MADENLER",
+        "SEPETI",
+        "BORCLANMA",
+        "ARACLARI",
+        "YOGUN",
     }
 )
 _NODE_ORDER: dict[NodeType, int] = {
@@ -287,6 +308,27 @@ def normalize_tr_text(text: str) -> str:
     return " ".join(cleaned.split())
 
 
+def _fold_fund_tokens(tokens: list[str] | tuple[str, ...]) -> tuple[str, ...]:
+    """Normalize Turkish fund-noun inflections (`FONU` -> `FON`) for exact-name checks."""
+    return tuple("FON" if t == "FONU" else t for t in tokens)
+
+
+def _mentions_exact_fund(norm_text: str, target: ChainTarget) -> bool:
+    """Return True when `norm_text` names the specific fund (ticker or full title)."""
+    hay_tokens = _fold_fund_tokens(norm_text.split())
+    ticker = normalize_tr_text(target.ticker).replace(" ", "")
+    if len(ticker) >= 3 and ticker in hay_tokens:
+        return True
+    fund_core = _fold_fund_tokens(_core_tokens(target.name))
+    if len(fund_core) >= 3 and _contains_token_seq(hay_tokens, fund_core):
+        return True
+    # Also tolerate omitting trailing `FON`/`FONU` or `(TL)` parenthetical words.
+    core_no_tl = tuple(t for t in fund_core if t != "TL")
+    if len(core_no_tl) >= 3 and _contains_token_seq(hay_tokens, core_no_tl):
+        return True
+    return False
+
+
 def _core_tokens(name: str) -> list[str]:
     tokens = normalize_tr_text(name).split()
     return [tok for tok in tokens if tok not in _LEGAL_SUFFIX_TOKENS]
@@ -387,9 +429,16 @@ def extract_context_snippet(
     probes: list[str] = []
     if target.is_fund:
         core = _core_tokens(target.name)
+        if len(core) >= 3:
+            # Prefer matching the full fund name before manager prefix so long SPK lists
+            # anchor on the exact fund line rather than the management company preamble.
+            core_no_fon = core[:-1] if core[-1] in ("FON", "FONU") else core
+            probes.append(" ".join(core))
+            if len(core_no_fon) >= 3:
+                probes.append(" ".join(core_no_fon))
+        probes.append(target.ticker.translate(_TR_TRANS).upper())
         if len(core) >= 2:
             probes.append(" ".join(core[:2]))
-        probes.append(target.ticker.translate(_TR_TRANS).upper())
     else:
         core = _core_tokens(target.name)
         if len(core) >= 2:
@@ -569,14 +618,24 @@ def _match_prepared(
         return SpkMatch(status="review_candidate", method="brand_token", score=82.0)
 
     # 4) Sliding-window rapidfuzz check against the 2-3 token leading phrase (handles typos).
+    # Guard the leading distinctive token so different founders/companies sharing generic
+    # suffixes (e.g. `TEB PORTFOY BIRINCI` vs `TERA PORTFOY BIRINCI`) never collide.
     anchor_len = pt.anchor_len
     if pt.anchor_usable and len(hay_tokens) >= anchor_len:
-        first_char = pt.core[0][0]
+        lead = pt.core[0]
+        first_char = lead[0]
+        require_exact_lead = len(lead) <= 4
         anchor_phrase = pt.anchor_phrase
         best_score = 0.0
         for i in range(len(hay_tokens) - anchor_len + 1):
             window_tokens = hay_tokens[i : i + anchor_len]
-            if window_tokens[0][0] != first_char:
+            win_lead = window_tokens[0]
+            if win_lead[0] != first_char:
+                continue
+            if require_exact_lead:
+                if win_lead != lead:
+                    continue
+            elif float(fuzz.ratio(lead, win_lead)) < 82.0:
                 continue
             candidate = " ".join(window_tokens)
             score = float(fuzz.ratio(anchor_phrase, candidate))
@@ -628,30 +687,27 @@ def _portfolio_context_note(
     """Return `(scope_label, factual_context_note)` tying an SPK/KAP event to fund ownership."""
     if target.is_fund:
         norm = normalize_tr_text(event_text)
-        mentions_exact_fund = (
-            target.ticker.upper() in norm.split()
-            or "KATILIM HISSE SENEDI FONU" in norm
+        if _mentions_exact_fund(norm, target):
+            return None, f"Doğrudan {fund_code} fonu bu maddede yer alıyor."
+        raw_words = [w for w in target.name.split() if w.strip()][:2]
+        lowered = [
+            w.replace("Ö", "ö")
+            .replace("Ü", "ü")
+            .replace("Ş", "ş")
+            .replace("Ç", "ç")
+            .replace("Ğ", "ğ")
+            .replace("İ", "i")
+            .replace("I", "ı")
+            .lower()
+            .capitalize()
+            for w in raw_words
+        ]
+        mgr_name = " ".join(lowered)
+        return (
+            f"Yönetim Şirketi ({mgr_name or target.ticker})",
+            f"Doğrudan {fund_code} adı geçmiyor; yönetim şirketi kapsamındaki "
+            "başka bir fon/işlem olabilir.",
         )
-        if not mentions_exact_fund:
-            raw_words = [w for w in target.name.split() if w.strip()][:2]
-            lowered = [
-                w.replace("Ö", "ö")
-                .replace("Ü", "ü")
-                .replace("Ş", "ş")
-                .replace("Ç", "ç")
-                .replace("Ğ", "ğ")
-                .replace("İ", "i")
-                .replace("I", "ı")
-                .lower()
-                .capitalize()
-                for w in raw_words
-            ]
-            mgr_name = " ".join(lowered)
-            return (
-                f"Yönetim Şirketi ({mgr_name or target.ticker})",
-                f"Doğrudan {fund_code} fonu değil; yönetim şirketinin başka bir fon/işlemi.",
-            )
-        return None, None
 
     if not snapshot_history:
         return None, None
@@ -1032,7 +1088,7 @@ def build_event_chains(
                 snapshot_history=history_map.get(target.entity_id, []),
             )
             if scope_label and target.is_fund:
-                scope_by_entity[target.entity_id] = scope_label
+                scope_by_entity.setdefault(target.entity_id, scope_label)
             nodes_by_entity[target.entity_id].append(
                 ChainNode(
                     node_type=node_type,
@@ -1050,6 +1106,15 @@ def build_event_chains(
                     is_table_row=is_table_ev,
                 )
             )
+
+    # Clear fund-level "PYŞ only" scope whenever at least one matched SPK item directly
+    # names the fund, so per-item notes accurately distinguish direct vs PYŞ-wide entries.
+    fund_nodes = nodes_by_entity.get(fund_target.entity_id, [])
+    has_direct_fund_hit = any(
+        n.node_type == "spk_matched" and n.scope_label is None for n in fund_nodes
+    )
+    if has_direct_fund_hit:
+        scope_by_entity.pop(fund_target.entity_id, None)
 
     chains: list[EntityEventChain] = []
     for target in all_targets:

@@ -42,8 +42,8 @@ BASE_URL = "https://www.kap.org.tr"
 TEFAS_DETAIL_URL = "https://www.tefas.gov.tr/tr/fund-detail/{fund_code}"
 PDR_SUBJECT_OID = "8aca490d502e34b801502e380044002b"
 _KAP_LINK_RE = re.compile(r'"kapLink"\s*:\s*"(https?://[^"]+kap\.org\.tr[^"]+)"')
-_KAP_OBJ_ID_RE = re.compile(r'"generalInfo"\s*:\s*\{\s*"objId"\s*:\s*"([0-9a-f]{32})"')
-_KAP_OBJ_FALLBACK_RE = re.compile(r"\b(40283[0-9a-f]{27})\b")
+_KAP_OBJ_ID_RE = re.compile(r'"generalInfo"\s*:\s*\{\s*"objId"\s*:\s*"([0-9A-Fa-f]{32})"')
+_KAP_OBJ_FALLBACK_RE = re.compile(r"\b(4028[0-9A-Fa-f]{28})\b")
 _DOWNLOAD_LINK_RE = re.compile(
     r"/tr/api/file/download/[A-Za-z0-9]+|"
     r"https?://www\.kap\.org\.tr/tr/api/file/download/[A-Za-z0-9]+"
