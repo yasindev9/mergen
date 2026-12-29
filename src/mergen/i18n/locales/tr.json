@@ -11,6 +11,7 @@
   "help.col_desc": "Açıklama",
   "help.desc_init": "Çalışma alanı, config.toml ve workspace.db kurar",
   "help.desc_help": "Bu özet ve komut rehberini gösterir",
+  "help.desc_shell": "Etkileşimli mergen> konsolunu açar (tek başına 'mergen' de açar)",
   "help.desc_sync": "Ham veriyi indirir (TEFAS + EVDS3 + SPK + KAP PDR/ÖDA)",
   "help.desc_parse": "İnternetsiz olarak ham veriyi düğüm, bağ, olay ve ölçümlere işler",
   "help.desc_funds": "Veritabanında hazır bulunan fonları ve tarih aralıklarını listeler",
@@ -151,5 +152,15 @@
   "import.empty": "İçeri alınacak desteklenen dosya bulunamadı: {path}",
   "import.summary": "Özet: {imp} alındı, {dup} mükerrer atlandı, {fail} hatalı ({rows} yeni ham kayıt).",
   "demo.done": "Sentetik demo çalışma alanı hazır (gerçek piyasa verisi içermez)",
-  "demo.try_next": "Hemen deneyebilirsin:"
+  "demo.try_next": "Hemen deneyebilirsin:",
+  "shell.no_db": "henüz kurulmadı (başlamak için 'init' yazın)",
+  "shell.no_funds": "henüz fon yok ('sync 2026/06 --fund RBH' ve 'parse')",
+  "shell.label_db": "Veritabanı",
+  "shell.label_funds": "Hazır fonlar",
+  "shell.hints": "Örnekler: help · funds · analyze RBH 6m · compare RBH IIH · cls · exit",
+  "shell.bye": "Görüşürüz.",
+  "shell.ctrl_c": "İptal edildi. Çıkmak için 'exit' yazın.",
+  "shell.parse_error": "Komut okunamadı: {msg}",
+  "shell.already_in_shell": "Zaten mergen> kabuğundasınız.",
+  "shell.mcp_hint": "MCP sunucusu stdin/stdout kanalını kullandığı için bu kabuktan açılmaz; yeni terminalde veya MCP istemci ayarında 'mergen mcp' çalıştırın."
 }

@@ -19,6 +19,7 @@ from mergen.cli.render_compare import (
     render_compare_markdown,
     render_compare_rich,
 )
+from mergen.cli.shell import run_interactive_shell, should_enter_shell
 from mergen.config import WorkspacePaths, resolve_workspace_path
 from mergen.domain.errors import EngineError
 from mergen.i18n import (
@@ -85,6 +86,7 @@ def _render_help() -> None:
     rows = (
         ("mergen init [--workspace PATH]", ready, t("help.desc_init")),
         ("mergen help", ready, t("help.desc_help")),
+        ("mergen shell", ready, t("help.desc_shell")),
         ("mergen sync [2026/06] [--fund RBH]", ready, t("help.desc_sync")),
         ("mergen parse [--reparse]", ready, t("help.desc_parse")),
         ("mergen funds", ready, t("help.desc_funds")),
@@ -108,10 +110,25 @@ def _render_help() -> None:
 
 @app.callback(invoke_without_command=True)
 def main_callback(ctx: typer.Context) -> None:
-    """Display friendly overview when invoked with no subcommand."""
-    _activate_workspace_language()
+    """Launch interactive shell in a terminal, or render help in non-TTY contexts."""
+    paths = _activate_workspace_language()
     if ctx.invoked_subcommand is None:
-        _render_help()
+        if should_enter_shell():
+            run_interactive_shell(app, console, paths)
+        else:
+            _render_help()
+
+
+@app.command("shell")
+def shell_command(
+    workspace: Annotated[
+        Path | None,
+        typer.Option("--workspace", help="Özel çalışma alanı klasörü yolu."),
+    ] = None,
+) -> None:
+    """Etkileşimli `mergen>` konsol kabuğunu başlatır."""
+    paths = _activate_workspace_language(workspace)
+    run_interactive_shell(app, console, paths, explicit_workspace=workspace)
 
 
 @app.command("help")

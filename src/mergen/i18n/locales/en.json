@@ -11,6 +11,7 @@
   "help.col_desc": "Description",
   "help.desc_init": "Initialize workspace, config.toml, and workspace.db",
   "help.desc_help": "Show this overview and command guide",
+  "help.desc_shell": "Open interactive mergen> shell (bare 'mergen' also opens it)",
   "help.desc_sync": "Download raw records (TEFAS + EVDS3 + SPK + KAP PDR/ODA)",
   "help.desc_parse": "Process raw records offline into entities, edges, events, and observations",
   "help.desc_funds": "List synced funds and their date coverage",
@@ -151,5 +152,15 @@
   "import.empty": "No supported drop files found under: {path}",
   "import.summary": "Summary: {imp} imported, {dup} duplicate skipped, {fail} failed ({rows} new raw records).",
   "demo.done": "Synthetic demo workspace ready (contains zero real market data)",
-  "demo.try_next": "Try these commands:"
+  "demo.try_next": "Try these commands:",
+  "shell.no_db": "not initialized yet (type 'init' to start)",
+  "shell.no_funds": "no funds yet ('sync 2026/06 --fund RBH' then 'parse')",
+  "shell.label_db": "Database",
+  "shell.label_funds": "Ready funds",
+  "shell.hints": "Examples: help · funds · analyze RBH 6m · compare RBH IIH · cls · exit",
+  "shell.bye": "Goodbye.",
+  "shell.ctrl_c": "Cancelled. Type 'exit' to leave.",
+  "shell.parse_error": "Could not parse command: {msg}",
+  "shell.already_in_shell": "You are already inside the mergen> shell.",
+  "shell.mcp_hint": "MCP uses stdin/stdout JSON-RPC and cannot run inside this shell; run 'mergen mcp' from an external terminal or your MCP client config."
 }
