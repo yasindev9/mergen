@@ -21,6 +21,7 @@
   "help.desc_sync": "Ham veriyi indirir (TEFAS + EVDS3 + SPK + KAP PDR/ÖDA)",
   "help.desc_parse": "İnternetsiz olarak ham veriyi düğüm, bağ, olay ve ölçümlere işler",
   "help.desc_funds": "Veritabanında hazır bulunan fonları ve tarih aralıklarını listeler",
+  "help.desc_market": "Son BIST endeksleri ve TCMB faiz günlük değişimini gösterir (--sync ile tazeler)",
   "help.desc_clear": "Veritabanını temizler (--parse veya --fund <FON>). Ekran için: cls",
   "help.desc_language": "Arayüz dilini listeler veya değiştirir (veri çevrilmez)",
   "help.desc_analyze": "Okunabilir konsol analizi ve metrik özetini üretir",
@@ -42,6 +43,8 @@
   "init.label_migrations": "Migrasyonlar",
   "sync.workspace": "Çalışma alanı: {path}",
   "sync.starting": "Sync başlıyor · fon={fund} · başlangıç={since} · bitiş={until}",
+  "sync.smart_all": "Kayıtlı tüm fonlar ve ortak piyasa serileri güncelleniyor...",
+  "sync.smart_done": "Güncelleme tamamlandı ({count} fon). Şimdi 'parse' çalıştırabilirsiniz.",
   "sync.default_config": "varsayılan (config.toml)",
   "sync.default_val": "varsayılan",
   "sync.dry_run_suffix": " (dry-run — yazma yapılmadı)",
@@ -170,5 +173,11 @@
   "shell.ctrl_c": "İptal edildi. Çıkmak için 'exit' yazın.",
   "shell.parse_error": "Komut okunamadı: {msg}",
   "shell.already_in_shell": "Zaten mergen> kabuğundasınız.",
-  "shell.mcp_hint": "MCP sunucusu stdin/stdout kanalını kullandığı için bu kabuktan açılmaz; yeni terminalde veya MCP istemci ayarında 'mergen mcp' çalıştırın."
+  "shell.mcp_hint": "MCP sunucusu stdin/stdout kanalını kullandığı için bu kabuktan açılmaz; yeni terminalde veya MCP istemci ayarında 'mergen mcp' çalıştırın.",
+  "market.title": "Piyasa Özeti (EVDS3)",
+  "market.empty": "Henüz piyasa endeks verisi yok. 'market --sync' çalıştırın.",
+  "market.col_series": "Seri",
+  "market.col_date": "Tarih",
+  "market.col_value": "Son Değer",
+  "market.col_change": "Günlük Değişim"
 }

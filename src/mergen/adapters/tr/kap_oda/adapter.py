@@ -141,7 +141,7 @@ class KapOdaAdapter:
         targets = target_companies or []
         if not targets:
             if on_progress:
-                on_progress("[tr_kap_oda] Hedef şirket listesi boş; önce PDR sync çalıştırın.")
+                on_progress("[tr_kap_oda] Bu fonda şirket hissesi (ÖDA takibi) yok, atlandı.")
             return
 
         seen_existing = existing_ids or set()

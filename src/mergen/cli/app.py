@@ -36,6 +36,8 @@ from mergen.pipeline import (
     clear_fund,
     clear_workspace,
     decide_review,
+    get_fund_smart_since,
+    get_market_snapshot,
     import_file_drop,
     inspect_fund_readiness,
     list_aliases,
@@ -46,6 +48,7 @@ from mergen.pipeline import (
     run_compare,
     run_parse,
     run_sync,
+    run_sync_all_existing,
     scan_review_candidates,
     unmerge_alias,
     validate_fund_code,
@@ -105,6 +108,7 @@ def _render_help() -> None:
             t("help.cat_analyze"),
             (
                 ("funds", t("help.desc_funds")),
+                ("market [--sync]", t("help.desc_market")),
                 ("analyze <CODE> [6m]", t("help.desc_analyze")),
                 ("compare <CODE1> <CODE2> [6m]", t("help.desc_compare")),
             ),
@@ -248,6 +252,43 @@ def sync_command(
         paths = _activate_workspace_language(workspace)
         parsed_since = parse_since_arg(since) if since else None
         parsed_until = date.fromisoformat(until) if until else None
+
+        # Smart bare `sync` refreshes all already-synced funds + shared feeds incrementally.
+        if since is None and fund is None and adapter is None:
+            console.print(f"[dim]{escape(t('sync.workspace', path=paths.root))}[/dim]")
+            console.print(f"[cyan]{escape(t('sync.smart_all'))}[/cyan]")
+
+            def _on_smart_done(res: object) -> None:
+                aid = getattr(res, "adapter_id", "")
+                status = getattr(res, "status", "")
+                if status == "ok":
+                    console.print(
+                        f"  [green][ok][/green] {escape(str(aid))}: "
+                        f"çekilen={getattr(res, 'fetched', 0)}, "
+                        f"yeni={getattr(res, 'inserted', 0)}, "
+                        f"mükerrer={getattr(res, 'duplicates', 0)}"
+                    )
+                elif status == "degraded":
+                    err = f"{getattr(res, 'error_code', '')}: {getattr(res, 'error_message', '')}"
+                    console.print(
+                        f"  [red][degraded][/red] {escape(str(aid))}: {escape(err)}"
+                    )
+
+            summaries = run_sync_all_existing(
+                paths,
+                until=parsed_until,
+                dry_run=dry_run,
+                on_adapter_done=_on_smart_done,
+                on_progress=lambda msg: console.print(f"  [dim]{escape(msg)}[/dim]"),
+            )
+            console.print(
+                f"[green]{t('sync.smart_done', count=len(summaries))}[/green]"
+            )
+            return
+
+        if parsed_since is None and fund is not None:
+            parsed_since = get_fund_smart_since(paths, fund)
+
         console.print(f"[dim]{escape(t('sync.workspace', path=paths.root))}[/dim]")
         start_msg = t(
             "sync.starting",
@@ -416,6 +457,67 @@ def parse_command(
     )
     if summary.rejected > 0 and summary.parsed == 0:
         raise typer.Exit(code=2)
+
+
+@app.command("market")
+def market_command(
+    sync_first: Annotated[
+        bool,
+        typer.Option("--sync", help="Önce TCMB EVDS3 güncel endeks serilerini indirip işler."),
+    ] = False,
+    workspace: Annotated[
+        Path | None,
+        typer.Option("--workspace", help="Özel çalışma alanı klasörü yolu."),
+    ] = None,
+) -> None:
+    """Son iş gününe ait BIST endeksleri ve TCMB AOFM günlük değişimini gösterir."""
+    try:
+        paths = _activate_workspace_language(workspace)
+        snap = get_market_snapshot(paths, sync_first=sync_first)
+    except (EngineError, ValueError) as exc:
+        code = exc.code if isinstance(exc, EngineError) else "config_error"
+        msg = exc.message if isinstance(exc, EngineError) else str(exc)
+        console.print(f"[red]{t('common.error_prefix', code=code)}[/red] {msg}")
+        raise typer.Exit(code=1) from exc
+
+    if not snap.rows:
+        console.print(f"[yellow]{t('market.empty')}[/yellow]")
+        return
+
+    from rich import box
+
+    tbl = Table(
+        title=f"{t('market.title')} ({snap.latest_date or '-'})",
+        box=box.SIMPLE,
+        pad_edge=False,
+        show_header=True,
+        header_style="bold",
+    )
+    tbl.add_column(t("market.col_series"))
+    tbl.add_column(t("market.col_date"), no_wrap=True)
+    tbl.add_column(t("market.col_value"), justify="right", no_wrap=True)
+    tbl.add_column(t("market.col_change"), justify="right", no_wrap=True)
+    for row in snap.rows:
+        if row.metric_name == "policy_rate_pct":
+            val_txt = f"%{row.latest_value:.2f}"
+            if row.daily_change_pts is None:
+                chg_txt = "-"
+            else:
+                color = "green" if row.daily_change_pts > 0 else (
+                    "red" if row.daily_change_pts < 0 else "white"
+                )
+                chg_txt = f"[{color}]{row.daily_change_pts:+.2f} puan[/{color}]"
+        else:
+            val_txt = f"{row.latest_value:,.2f}"
+            if row.daily_change_pct is None:
+                chg_txt = "-"
+            else:
+                color = "green" if row.daily_change_pct > 0 else (
+                    "red" if row.daily_change_pct < 0 else "white"
+                )
+                chg_txt = f"[{color}]{row.daily_change_pct:+.2f}%[/{color}]"
+        tbl.add_row(escape(row.label), row.latest_date, val_txt, chg_txt)
+    console.print(tbl)
 
 
 @app.command("funds")

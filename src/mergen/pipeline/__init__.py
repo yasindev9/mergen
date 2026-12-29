@@ -15,6 +15,7 @@ from mergen.pipeline.file_drop_service import (
     FileDropSummary,
     import_file_drop,
 )
+from mergen.pipeline.market_service import MarketRow, MarketSnapshot, get_market_snapshot
 from mergen.pipeline.parse_service import ParseSummary, run_parse
 from mergen.pipeline.review_service import (
     AliasItem,
@@ -29,8 +30,10 @@ from mergen.pipeline.review_service import (
 from mergen.pipeline.sync_service import (
     AdapterSyncResult,
     SyncSummary,
+    get_fund_smart_since,
     parse_since_arg,
     run_sync,
+    run_sync_all_existing,
     validate_fund_code,
 )
 from mergen.pipeline.workspace_service import (
@@ -54,6 +57,8 @@ __all__ = [
     "FileDropSummary",
     "FundOverview",
     "FundReadiness",
+    "MarketRow",
+    "MarketSnapshot",
     "ParseSummary",
     "ReviewItem",
     "SyncSummary",
@@ -62,6 +67,8 @@ __all__ = [
     "clear_fund",
     "clear_workspace",
     "decide_review",
+    "get_fund_smart_since",
+    "get_market_snapshot",
     "import_file_drop",
     "inspect_fund_readiness",
     "list_aliases",
@@ -73,6 +80,7 @@ __all__ = [
     "run_compare",
     "run_parse",
     "run_sync",
+    "run_sync_all_existing",
     "scan_review_candidates",
     "unmerge_alias",
     "validate_fund_code",

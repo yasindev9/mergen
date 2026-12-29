@@ -21,6 +21,7 @@
   "help.desc_sync": "Download raw records (TEFAS + EVDS3 + SPK + KAP PDR/ODA)",
   "help.desc_parse": "Process raw records offline into entities, edges, events, and observations",
   "help.desc_funds": "List synced funds and their date coverage",
+  "help.desc_market": "Show latest BIST indices and TCMB policy rate daily move (--sync refreshes)",
   "help.desc_clear": "Reset database (--parse or --fund <FUND>). For screen: cls",
   "help.desc_language": "List or change the interface language (data is not translated)",
   "help.desc_analyze": "Render readable console analysis and metric summary",
@@ -42,6 +43,8 @@
   "init.label_migrations": "Migrations",
   "sync.workspace": "Workspace: {path}",
   "sync.starting": "Starting sync · fund={fund} · since={since} · until={until}",
+  "sync.smart_all": "Refreshing all synced funds and shared market series...",
+  "sync.smart_done": "Refresh finished ({count} funds). Run 'parse' to update processed tables.",
   "sync.default_config": "default (config.toml)",
   "sync.default_val": "default",
   "sync.dry_run_suffix": " (dry-run — no writes)",
@@ -170,5 +173,11 @@
   "shell.ctrl_c": "Cancelled. Type 'exit' to leave.",
   "shell.parse_error": "Could not parse command: {msg}",
   "shell.already_in_shell": "You are already inside the mergen> shell.",
-  "shell.mcp_hint": "MCP uses stdin/stdout JSON-RPC and cannot run inside this shell; run 'mergen mcp' from an external terminal or your MCP client config."
+  "shell.mcp_hint": "MCP uses stdin/stdout JSON-RPC and cannot run inside this shell; run 'mergen mcp' from an external terminal or your MCP client config.",
+  "market.title": "Market Snapshot (EVDS3)",
+  "market.empty": "No market index data yet. Run 'market --sync'.",
+  "market.col_series": "Series",
+  "market.col_date": "Date",
+  "market.col_value": "Latest",
+  "market.col_change": "Daily Change"
 }

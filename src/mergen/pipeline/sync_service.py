@@ -9,7 +9,7 @@ import time
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -387,3 +387,82 @@ def run_sync(
         conn.close()
 
     return summary
+
+
+def get_fund_smart_since(paths: WorkspacePaths, fund_code: str) -> date | None:
+    """Return `last_date - 5 days` for an already-synced fund so tail updates stay fast."""
+    if not paths.db_path.exists():
+        return None
+    from mergen.pipeline.workspace_service import list_funds
+
+    target = fund_code.strip().upper()
+    for item in list_funds(paths):
+        if item.code.upper() == target and item.last_date:
+            try:
+                return date.fromisoformat(item.last_date) - timedelta(days=5)
+            except ValueError:
+                return None
+    return None
+
+
+def run_sync_all_existing(
+    paths: WorkspacePaths,
+    *,
+    until: date | None = None,
+    dry_run: bool = False,
+    env_path: Path | None = None,
+    transport: httpx.BaseTransport | None = None,
+    on_adapter_done: Callable[[AdapterSyncResult], None] | None = None,
+    on_progress: Callable[[str], None] | None = None,
+) -> list[SyncSummary]:
+    """Incrementally refresh every synced fund plus shared EVDS/SPK feeds once."""
+    if not paths.db_path.exists():
+        raise ConfigError(
+            "Veritabanı bulunamadı. İlk kurulum için: init, ardından sync <YYYY/MM> --fund <KOD>."
+        )
+    from mergen.pipeline.workspace_service import list_funds
+
+    funds = list_funds(paths)
+    if not funds:
+        raise ConfigError(
+            "Henüz kayıtlı fon yok. İlk indirme için: sync 2026/06 --fund <KOD>."
+        )
+
+    config = _load_workspace_config(paths.config_path)
+    ws_cfg = config.get("workspace", {})
+    adp_cfg = config.get("adapters", {})
+    default_since = parse_since_arg(str(ws_cfg.get("default_since", "2026-06-01")))
+    all_enabled = list(adp_cfg.get("enabled", ["tr_tefas", "tr_evds"]))
+    fund_only_adapters = [a for a in all_enabled if a not in ("tr_evds", "tr_spk")]
+    end_d = until or date.today()
+
+    summaries: list[SyncSummary] = []
+    for idx, fund in enumerate(funds):
+        start_d = default_since
+        if fund.last_date:
+            try:
+                start_d = date.fromisoformat(fund.last_date) - timedelta(days=5)
+            except ValueError:
+                start_d = default_since
+        start_d = min(start_d, end_d)
+        if on_progress:
+            on_progress(
+                f"[sync] {idx + 1}/{len(funds)} {fund.code} güncelleniyor "
+                f"({start_d.isoformat()} → {end_d.isoformat()})..."
+            )
+        chosen = all_enabled if idx == 0 else fund_only_adapters
+        summaries.append(
+            run_sync(
+                paths,
+                since=start_d,
+                until=end_d,
+                fund_code=fund.code,
+                adapter_ids=chosen,
+                dry_run=dry_run,
+                env_path=env_path,
+                transport=transport,
+                on_adapter_done=on_adapter_done,
+                on_progress=on_progress,
+            )
+        )
+    return summaries
