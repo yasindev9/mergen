@@ -87,13 +87,13 @@ def _to_float(value: Any, *, field_name: str) -> float:
     return num
 
 
-def _chunk_covered_in_existing(
+def _feed_covered_in_existing(
     existing_ids: set[str],
-    fund_code: str,
+    prefix: str,
     chunk_start: date,
     chunk_end: date,
 ) -> bool:
-    """Return True when a historical chunk already has >=80% of weekdays in both feeds."""
+    """Return True when a historical chunk already has >=80% of weekdays for one feed."""
     weekdays = [
         chunk_start + timedelta(days=offset)
         for offset in range((chunk_end - chunk_start).days + 1)
@@ -101,11 +101,10 @@ def _chunk_covered_in_existing(
     ]
     if not weekdays:
         return True
-    gen_hits = sum(1 for d in weekdays if f"general:{fund_code}:{d.isoformat()}" in existing_ids)
-    alloc_hits = sum(1 for d in weekdays if f"alloc:{fund_code}:{d.isoformat()}" in existing_ids)
+    hits = sum(1 for d in weekdays if f"{prefix}{d.isoformat()}" in existing_ids)
     # Require >= 80% coverage to tolerate 1–2 day public holidays while catching partial runs.
     min_needed = max(1, int(len(weekdays) * 0.8))
-    return gen_hits >= min_needed and alloc_hits >= min_needed
+    return hits >= min_needed
 
 
 class TefasAdapter:
@@ -195,13 +194,20 @@ class TefasAdapter:
                 fetched_at=ts,
             )
 
-            # 2) Chunked daily general info + asset class allocation
+            # 2) Chunked daily general info + asset class allocation (independent feed skip!)
             total_chunks = len(chunks)
             fresh_cutoff = until - timedelta(days=5)
+            gen_prefix = f"general:{code}:"
+            alloc_prefix = f"alloc:{code}:"
             for idx, (chunk_start, chunk_end) in enumerate(chunks, start=1):
-                if chunk_end < fresh_cutoff and _chunk_covered_in_existing(
-                    seen_existing, code, chunk_start, chunk_end
-                ):
+                is_hist = chunk_end < fresh_cutoff
+                skip_gen = is_hist and _feed_covered_in_existing(
+                    seen_existing, gen_prefix, chunk_start, chunk_end
+                )
+                skip_alloc = is_hist and _feed_covered_in_existing(
+                    seen_existing, alloc_prefix, chunk_start, chunk_end
+                )
+                if skip_gen and skip_alloc:
                     if on_progress:
                         on_progress(
                             f"[tr_tefas] {idx}/{total_chunks} "
@@ -210,62 +216,69 @@ class TefasAdapter:
                         )
                     continue
                 if on_progress:
+                    parts = []
+                    if not skip_gen:
+                        parts.append("genel bilgi")
+                    if not skip_alloc:
+                        parts.append("varlık dağılımı")
                     on_progress(
                         f"[tr_tefas] {idx}/{total_chunks} "
                         f"({chunk_start.isoformat()} → {chunk_end.isoformat()}) "
-                        "genel bilgi + varlık dağılımı çekiliyor..."
+                        f"{' + '.join(parts)} çekiliyor..."
                     )
                 base_payload = _base_list_payload(chunk_start, chunk_end, page_size=100)
 
-                # NOTE: fonGnlBlgSiraliGetir expects `fonKodu`
-                gen_url = f"{BASE_API}/fonGnlBlgSiraliGetir"
-                gen_resp = client.post_json(gen_url, {**base_payload, "fonKodu": code})
-                gen_body = gen_resp.json()
-                for row in gen_body.get("resultList") or []:
-                    row_date = str(row.get("tarih") or "").strip()
-                    if not row_date:
-                        continue
-                    canonical_row = _strip_volatile_keys(row)
-                    yield RawRecord.create(
-                        adapter_id=self.manifest.id,
-                        slot="fund_data",
-                        source_record_id=f"general:{code}:{row_date}",
-                        source_url=gen_url,
-                        payload_format="json",
-                        payload=json.dumps(
-                            {"kind": "general", "data": canonical_row},
-                            ensure_ascii=False,
-                            sort_keys=True,
-                        ),
-                        effective_date=row_date,
-                        published_at=row_date,
-                        fetched_at=ts,
-                    )
+                if not skip_gen:
+                    # NOTE: fonGnlBlgSiraliGetir expects `fonKodu`
+                    gen_url = f"{BASE_API}/fonGnlBlgSiraliGetir"
+                    gen_resp = client.post_json(gen_url, {**base_payload, "fonKodu": code})
+                    gen_body = gen_resp.json()
+                    for row in gen_body.get("resultList") or []:
+                        row_date = str(row.get("tarih") or "").strip()
+                        if not row_date:
+                            continue
+                        canonical_row = _strip_volatile_keys(row)
+                        yield RawRecord.create(
+                            adapter_id=self.manifest.id,
+                            slot="fund_data",
+                            source_record_id=f"general:{code}:{row_date}",
+                            source_url=gen_url,
+                            payload_format="json",
+                            payload=json.dumps(
+                                {"kind": "general", "data": canonical_row},
+                                ensure_ascii=False,
+                                sort_keys=True,
+                            ),
+                            effective_date=row_date,
+                            published_at=row_date,
+                            fetched_at=ts,
+                        )
 
-                # NOTE: dagilimSiraliGetirT expects `fonKod` (no trailing 'u')
-                alloc_url = f"{BASE_API}/dagilimSiraliGetirT"
-                alloc_resp = client.post_json(alloc_url, {**base_payload, "fonKod": code})
-                alloc_body = alloc_resp.json()
-                for row in alloc_body.get("resultList") or []:
-                    row_date = str(row.get("tarih") or "").strip()
-                    if not row_date:
-                        continue
-                    canonical_row = _strip_volatile_keys(row)
-                    yield RawRecord.create(
-                        adapter_id=self.manifest.id,
-                        slot="fund_data",
-                        source_record_id=f"alloc:{code}:{row_date}",
-                        source_url=alloc_url,
-                        payload_format="json",
-                        payload=json.dumps(
-                            {"kind": "alloc", "data": canonical_row},
-                            ensure_ascii=False,
-                            sort_keys=True,
-                        ),
-                        effective_date=row_date,
-                        published_at=row_date,
-                        fetched_at=ts,
-                    )
+                if not skip_alloc:
+                    # NOTE: dagilimSiraliGetirT expects `fonKod` (no trailing 'u')
+                    alloc_url = f"{BASE_API}/dagilimSiraliGetirT"
+                    alloc_resp = client.post_json(alloc_url, {**base_payload, "fonKod": code})
+                    alloc_body = alloc_resp.json()
+                    for row in alloc_body.get("resultList") or []:
+                        row_date = str(row.get("tarih") or "").strip()
+                        if not row_date:
+                            continue
+                        canonical_row = _strip_volatile_keys(row)
+                        yield RawRecord.create(
+                            adapter_id=self.manifest.id,
+                            slot="fund_data",
+                            source_record_id=f"alloc:{code}:{row_date}",
+                            source_url=alloc_url,
+                            payload_format="json",
+                            payload=json.dumps(
+                                {"kind": "alloc", "data": canonical_row},
+                                ensure_ascii=False,
+                                sort_keys=True,
+                            ),
+                            effective_date=row_date,
+                            published_at=row_date,
+                            fetched_at=ts,
+                        )
 
     def parse_raw(self, raw: RawRecord) -> ParsedBatch:
         try:

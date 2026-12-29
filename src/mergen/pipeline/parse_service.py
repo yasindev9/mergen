@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from mergen.adapters.registry import load_enabled_adapters
 from mergen.config import WorkspacePaths
@@ -33,6 +33,8 @@ class ParseSummary:
     entities_upserted: int = 0
     observations_inserted: int = 0
     evidence_linked: int = 0
+    skipped_reasons: dict[str, int] = field(default_factory=dict)
+    rejected_reasons: dict[str, int] = field(default_factory=dict)
 
 
 def _raw_source_quality(raw: RawRecord) -> int:
@@ -142,6 +144,8 @@ def run_parse(
                     raw_repo.mark_status(raw.id, "skipped", error_msg=batch.skipped_reason)
                     conn.execute("COMMIT;")
                     summary.skipped += 1
+                    s_key = f"{raw.adapter_id}: {batch.skipped_reason}"
+                    summary.skipped_reasons[s_key] = summary.skipped_reasons.get(s_key, 0) + 1
                     continue
 
                 source_q = _raw_source_quality(raw)
@@ -184,6 +188,9 @@ def run_parse(
                 msg = exc.message if isinstance(exc, EngineError) else str(exc)
                 raw_repo.mark_status(raw.id, "rejected", error_code=code, error_msg=msg)
                 summary.rejected += 1
+                short_msg = msg.splitlines()[0][:64]
+                r_key = f"{raw.adapter_id}: {short_msg}"
+                summary.rejected_reasons[r_key] = summary.rejected_reasons.get(r_key, 0) + 1
 
         final_status: RunStatus = (
             "degraded" if summary.rejected > 0 and summary.parsed == 0 else "ok"

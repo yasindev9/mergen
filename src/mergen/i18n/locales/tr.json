@@ -69,6 +69,8 @@
   "parse.rejected": "Reddedilen",
   "parse.observations": "Yeni gözlem",
   "parse.evidence": "Kanıt bağı",
+  "parse.skipped_reasons": "Atlanan nedenleri:",
+  "parse.rejected_reasons": "Reddedilen nedenleri:",
   "funds.empty": "Veritabanında henüz işlenmiş fon yok. Önce `mergen sync` ve `mergen parse` çalıştırın.",
   "funds.title": "Kayıtlı Fonlar",
   "funds.col_code": "Kod",

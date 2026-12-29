@@ -443,6 +443,21 @@ def parse_command(
         console.print(f"[red]{err_prefix}[/red] {exc.message}")
         raise typer.Exit(code=1) from exc
 
+    reason_lines: list[str] = []
+    if summary.skipped_reasons:
+        top_sk = sorted(summary.skipped_reasons.items(), key=lambda kv: (-kv[1], kv[0]))[:4]
+        reason_lines.append("")
+        reason_lines.append(f"[yellow]{t('parse.skipped_reasons')}[/yellow]")
+        for label, cnt in top_sk:
+            reason_lines.append(f"  • {cnt}× {escape(label)}")
+    if summary.rejected_reasons:
+        top_rj = sorted(summary.rejected_reasons.items(), key=lambda kv: (-kv[1], kv[0]))[:4]
+        reason_lines.append("")
+        reason_lines.append(f"[red]{t('parse.rejected_reasons')}[/red]")
+        for label, cnt in top_rj:
+            reason_lines.append(f"  • {cnt}× {escape(label)}")
+    extra_block = ("\n" + "\n".join(reason_lines)) if reason_lines else ""
+
     console.print(
         Panel.fit(
             f"{t('parse.considered'):17s}: {summary.total_considered}\n"
@@ -450,7 +465,8 @@ def parse_command(
             f"{t('parse.skipped'):17s}: [yellow]{summary.skipped}[/yellow]\n"
             f"{t('parse.rejected'):17s}: [red]{summary.rejected}[/red]\n"
             f"{t('parse.observations'):17s}: {summary.observations_inserted}\n"
-            f"{t('parse.evidence'):17s}: {summary.evidence_linked}",
+            f"{t('parse.evidence'):17s}: {summary.evidence_linked}"
+            f"{extra_block}",
             title="mergen parse",
             border_style="green" if summary.rejected == 0 else "yellow",
         )

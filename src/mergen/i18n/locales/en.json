@@ -69,6 +69,8 @@
   "parse.rejected": "Rejected",
   "parse.observations": "New observations",
   "parse.evidence": "Evidence links",
+  "parse.skipped_reasons": "Skipped reasons:",
+  "parse.rejected_reasons": "Rejected reasons:",
   "funds.empty": "No processed funds in the database yet. Run `mergen sync` and `mergen parse` first.",
   "funds.title": "Synced Funds",
   "funds.col_code": "Code",
