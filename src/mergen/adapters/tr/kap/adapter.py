@@ -79,9 +79,19 @@ def _rows_have_section_iii(rows: list[OcrRow]) -> bool:
     return False
 
 
-def _period_end_date(year: int, month: int) -> str:
-    last_day = calendar.monthrange(year, month)[1]
-    return date(year, month, last_day).isoformat()
+def _period_end_date(year: int, donem: int, period: str = "AB") -> str | None:
+    """Resolve KAP PDR period (`AB` monthly, `HB` ISO weekly) safely to `YYYY-MM-DD`."""
+    kind = period.strip().upper()
+    if kind == "HB" and 1 <= donem <= 53:
+        try:
+            # Friday (ISO weekday 5) represents the closing trading day of the reported week.
+            return date.fromisocalendar(year, donem, 5).isoformat()
+        except ValueError:
+            return None
+    if 1 <= donem <= 12:
+        last_day = calendar.monthrange(year, donem)[1]
+        return date(year, donem, last_day).isoformat()
+    return None
 
 
 def _parse_kap_publish_date(raw_date: str) -> str:
@@ -159,11 +169,18 @@ class KapPdrAdapter:
                 disc_index = basic.get("disclosureIndex")
                 year = basic.get("year")
                 donem = basic.get("donem")
+                period = str(basic.get("period") or "AB")
                 pub_raw = str(basic.get("publishDate") or "")
                 if not isinstance(disc_index, int) or not year or not donem:
                     continue
-                effective_date = _period_end_date(int(year), int(donem))
                 published_at = _parse_kap_publish_date(pub_raw)
+                effective_date = _period_end_date(int(year), int(donem), period)
+                if effective_date is None:
+                    # Unknown special KAP period code: fall back to publish date instead of failing.
+                    if len(published_at) == 10 and published_at[4] == "-":
+                        effective_date = published_at
+                    else:
+                        continue
                 if effective_date < since_iso or effective_date > until_iso:
                     continue
                 matching_entries.append((disc_index, effective_date, published_at, basic))
