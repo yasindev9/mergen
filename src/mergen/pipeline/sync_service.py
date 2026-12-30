@@ -179,7 +179,11 @@ def run_sync(
     configured_enabled = list(adp_cfg.get("enabled", ["tr_tefas", "tr_evds"]))
     selected_ids = adapter_ids if adapter_ids else configured_enabled
     needs_fund = any(aid in ("tr_tefas", "tr_kap", "tr_kap_oda") for aid in selected_ids)
-    raw_fund = fund_code if fund_code is not None else str(ws_cfg.get("default_fund", ""))
+    raw_fund = (
+        fund_code
+        if fund_code is not None
+        else (str(ws_cfg.get("default_fund", "")) if needs_fund else "")
+    )
     if raw_fund.strip():
         resolved_fund = validate_fund_code(raw_fund)
     elif needs_fund:

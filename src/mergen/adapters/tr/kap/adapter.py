@@ -101,6 +101,8 @@ def extract_kap_fund_meta(kap_html: str) -> dict[str, Any]:
     seen_bm: set[str] = set()
     for m in _BENCHMARK_PAIR_RE.finditer(normalized):
         name = " ".join(m.group(1).strip().rstrip(".").split())
+        # Repair broken `?` apostrophe encodings inside Turkish suffixes (e.g. `Endeksi?dir`).
+        name = re.sub(r"(?<=[A-Za-zÇĞİÖŞÜçğıöşü])\?(?=[A-Za-zÇĞİÖŞÜçğıöşü])", "'", name)
         pct = _parse_tr_pct_float(m.group(2))
         if not name:
             continue

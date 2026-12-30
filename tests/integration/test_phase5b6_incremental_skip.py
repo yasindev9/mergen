@@ -132,7 +132,8 @@ def test_evds_skips_fully_covered_range_and_fetches_only_missing_tail(tmp_path: 
     assert requested_urls == []
     assert any("zaten mevcut, atlandı" in msg for msg in progress)
 
-    # Extend until June 15 -> only requests startDate=11-06-2026!
+    # Extend until June 15 -> 13 daily series fetch startDate=11-06-2026;
+    # monthly CPI (`TP.TUKFIY2025.GENEL`) is skipped until its release window (Aug 4).
     requested_urls.clear()
     run_sync(
         paths,
@@ -142,8 +143,21 @@ def test_evds_skips_fully_covered_range_and_fetches_only_missing_tail(tmp_path: 
         env_path=env_file,
         transport=transport,
     )
-    assert len(requested_urls) == first_count
+    assert len(requested_urls) == first_count - 1
     assert all("startDate=11-06-2026&endDate=15-06-2026" in u for u in requested_urls)
+    assert all("TP.TUKFIY2025.GENEL" not in u for u in requested_urls)
+
+
+def test_evds_monthly_cpi_fetches_after_release_day_4() -> None:
+    from mergen.adapters.tr.evds.adapter import _next_cpi_release_date
+
+    # October CPI (2026-10-31): November CPI is expected after Dec 4, not mid-Dec.
+    cutoff = _next_cpi_release_date(date(2026, 10, 31))
+    assert cutoff == date(2026, 12, 4)
+    assert date(2026, 11, 30) < cutoff
+    assert date(2026, 12, 10) >= cutoff
+    # Year rollover: December CPI -> February 4 next year.
+    assert _next_cpi_release_date(date(2026, 12, 31)) == date(2027, 2, 4)
 
 
 def test_tefas_skips_general_independently_when_alloc_missing(tmp_path: Path) -> None:

@@ -67,6 +67,7 @@ class SimulatedLotResult:
     cpi_period_pct: float | None
     real_return_pct: float | None
     breakeven_move_pct: float
+    """Signed raw-price % move from current price to cost (negative = profit cushion)."""
     weight_pct: float
 
 
@@ -87,6 +88,12 @@ class PortfolioSimulationReport:
     lots: tuple[SimulatedLotResult, ...]
     warnings: tuple[str, ...]
     disclaimer: str = STOPAJ_DISCLAIMER_TR
+    notes: tuple[str, ...] = (
+        "breakeven_move_pct: pozitif değer maliyete dönüş için gereken artışı, "
+        "negatif değer maliyet üzerindeki güvenlik payını (kâr tamponu) gösterir.",
+        "portfolio_cpi_pct: çoklu tarihli alımlarda en erken alış tarihinden "
+        "en son gözlem tarihine kadarki kümülatif TÜFE değişimini yansıtır.",
+    )
 
 
 def _pick_price(

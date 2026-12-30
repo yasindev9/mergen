@@ -26,13 +26,14 @@ def test_extract_kap_fund_meta_parses_fees_and_benchmarks() -> None:
      \"ictuzukteYerAlanYonetimUcretiOraniGunlukYuzde\":\"0,005\",
      \"ictuzukteYerAlanYonetimUcretiOraniYillikYuzde\":\"1,95\",
      \"karsilastirmaOlcutu\":\"BIST 30 Getiri Endeksi\",\"karsilastirmaOlcutununOrani\":\"95\",
-     \"karsilastirmaOlcutu\":\"BIST-KYD Repo (Brüt) Endeksi\",\"karsilastirmaOlcutununOrani\":\"5\"}
+     \"karsilastirmaOlcutu\":\"BIST-KYD Repo (Brüt) Endeksi?dir.\",
+     \"karsilastirmaOlcutununOrani\":\"5\"}
     """
     meta = extract_kap_fund_meta(sample_html)
     assert meta["mgmt_fee_annual_pct"] == 1.5
     assert meta["mgmt_fee_daily_pct"] == 0.00411
     assert meta["official_benchmark"] == (
-        "%95 BIST 30 Getiri Endeksi + %5 BIST-KYD Repo (Brüt) Endeksi"
+        "%95 BIST 30 Getiri Endeksi + %5 BIST-KYD Repo (Brüt) Endeksi'dir"
     )
 
 

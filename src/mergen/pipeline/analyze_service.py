@@ -1193,14 +1193,20 @@ def run_analyze(
             random_state=int(cfg["ml_random_state"]),
         )
 
+        cost_start = (
+            min(p.effective_date for p in nav_pts) if nav_pts else resolved_window.start_iso
+        )
+        cost_end = (
+            max(p.effective_date for p in nav_pts) if nav_pts else resolved_window.end_iso
+        )
         cost_context = _build_cost_context(
             ro,
             fund_id=fund.id,
             fund_name=fund.canonical_name,
             profile_key=metrics.profile.profile_key,
             nav_pct_change=metrics.nav.pct_change,
-            window_start=resolved_window.start_iso,
-            window_end=resolved_window.end_iso,
+            window_start=cost_start,
+            window_end=cost_end,
             as_of_iso=resolved_window.as_of_iso,
         )
         highlights = _build_highlights(
@@ -1285,7 +1291,10 @@ def _build_cost_context(
         if official_bm is None and r["raw_excerpt"]:
             ex = str(r["raw_excerpt"])
             if "resmi ölçüt:" in ex:
-                official_bm = ex.split("resmi ölçüt:", 1)[1].strip()
+                bm_txt = ex.split("resmi ölçüt:", 1)[1].strip()
+                official_bm = re.sub(
+                    r"(?<=[A-Za-zÇĞİÖŞÜçğıöşü])\?(?=[A-Za-zÇĞİÖŞÜçğıöşü])", "'", bm_txt
+                )
 
     cpi_code = "TP.TUKFIY2025.GENEL"
     cpi_rows = conn.execute(

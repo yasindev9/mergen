@@ -47,6 +47,16 @@ _USD_SERIES_CODES = frozenset({"TP.ALTINPIYASA.KAP03"})
 _CPI_SERIES_CODES = frozenset({"TP.TUKFIY2025.GENEL"})
 
 
+def _next_cpi_release_date(latest_cpi_date: date) -> date:
+    """Return the 4th of month M+2 (conservative TÜİK release date for M+1 CPI)."""
+    year = latest_cpi_date.year
+    month = latest_cpi_date.month + 2
+    while month > 12:
+        month -= 12
+        year += 1
+    return date(year, month, 4)
+
+
 def _parse_evds_date(raw_date: str) -> str:
     """Parse daily (`DD-MM-YYYY`) or monthly (`YYYY-M` / `YYYY-MM`) EVDS3 dates."""
     cleaned = raw_date.strip()
@@ -137,9 +147,13 @@ class EvdsAdapter:
                     latest = max(existing_dates)
                     is_monthly = series_code in _CPI_SERIES_CODES
                     start_tol = timedelta(days=35 if is_monthly else 5)
-                    end_gap = timedelta(days=45 if is_monthly else 0)
+                    covered_end = (
+                        until < _next_cpi_release_date(latest)
+                        if is_monthly
+                        else latest >= until
+                    )
                     if earliest <= since + start_tol:
-                        if latest + end_gap >= until:
+                        if covered_end:
                             if on_progress:
                                 on_progress(
                                     f"[tr_evds] {idx}/{total_series} {series_code} "
@@ -148,7 +162,7 @@ class EvdsAdapter:
                             continue
                         if latest >= since:
                             eff_since = latest + timedelta(days=1)
-                    elif latest + end_gap >= until and earliest > since:
+                    elif covered_end and earliest > since:
                         eff_until = earliest - timedelta(days=1)
 
                 if eff_since > eff_until:
