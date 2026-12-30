@@ -22,7 +22,7 @@ log_level = "INFO"
 language = "tr"
 
 [adapters]
-enabled = ["tr_tefas", "tr_evds", "tr_spk", "tr_kap", "tr_kap_oda"]
+enabled = ["tr_tefas", "tr_evds", "tr_spk", "tr_kap", "tr_kap_oda", "tr_tcmb_ppk"]
 
 [adapters.rate_limits]
 # Saniyede azami istek (sunuculara nazik erişim)
@@ -31,6 +31,7 @@ tr_evds = 1.0
 tr_spk = 0.5
 tr_kap = 0.5
 tr_kap_oda = 0.5
+tr_tcmb_ppk = 0.5
 
 [analysis]
 # Faz 0 doğrulamasına göre TEFAS fiyat serisi BIST'e +1 iş günü gecikmeli yansır

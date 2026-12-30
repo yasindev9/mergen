@@ -1,4 +1,4 @@
-"""Integration tests for Phase 5A: two-mode MCP server (14 read-only + 4 opt-in write tools)."""
+"""Integration tests for Phase 5A: two-mode MCP server (15 read-only + 5 opt-in write tools)."""
 
 from __future__ import annotations
 
@@ -46,6 +46,7 @@ _EXPECTED_READ_TOOLS = {
     "get_series",
     "get_evidence",
     "list_review_items",
+    "simulate_portfolio",
 }
 _EXPECTED_WRITE_TOOLS = {
     "sync_fund",
@@ -372,6 +373,15 @@ def test_default_read_only_mcp_registers_11_tools_and_answers_all(tmp_path: Path
 
     rev = _call(server, "list_review_items", {"status": "all", "include_aliases": True})
     assert rev["status"] == "ok"
+
+    sim = _call(
+        server,
+        "simulate_portfolio",
+        {"lots": [{"asset": "MF1", "date": "2026-11-01", "amount_try": 10000}]},
+    )
+    assert sim["status"] == "ok"
+    assert sim["data"]["total_cost_try"] == 10000.0
+    assert len(sim["data"]["lots"]) == 1
 
 
 def test_opt_in_allow_write_mcp_enforces_bounds_and_never_exposes_clear(tmp_path: Path) -> None:

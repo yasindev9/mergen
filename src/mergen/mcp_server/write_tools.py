@@ -21,8 +21,10 @@ from mergen.pipeline import (
     unmerge_alias,
 )
 
-_ALLOWED_ADAPTERS = frozenset({"tr_tefas", "tr_evds", "tr_spk", "tr_kap", "tr_kap_oda"})
-_MARKET_ADAPTERS = frozenset({"tr_evds", "tr_spk"})
+_ALLOWED_ADAPTERS = frozenset(
+    {"tr_tefas", "tr_evds", "tr_spk", "tr_kap", "tr_kap_oda", "tr_tcmb_ppk"}
+)
+_MARKET_ADAPTERS = frozenset({"tr_evds", "tr_spk", "tr_tcmb_ppk"})
 _MAX_SYNC_DAYS = 366
 
 
@@ -122,10 +124,10 @@ def register_write_tools(server: MCPServer[Any], paths: WorkspacePaths) -> None:
     @server.tool(
         name="sync_market",
         description=(
-            "[OPT-IN WRITE / NETWORK] Refresh fund-independent public adapters (`tr_evds` "
-            "and/or `tr_spk`) into `raw_records` without needing a fund code (MCP equivalent "
-            "of `mergen market --sync`). Strictly bounded to <= 366 days per call and "
-            "respects `rate_limit_rps`; call `parse_workspace` afterwards."
+            "[OPT-IN WRITE / NETWORK] Refresh fund-independent public adapters (`tr_evds`, "
+            "`tr_spk`, and/or `tr_tcmb_ppk`) into `raw_records` without needing a fund code "
+            "(MCP equivalent of `mergen market --sync`). Strictly bounded to <= 366 days per "
+            "call and respects `rate_limit_rps`; call `parse_workspace` afterwards."
         ),
         annotations=ToolAnnotations(
             read_only_hint=False,
@@ -161,7 +163,7 @@ def register_write_tools(server: MCPServer[Any], paths: WorkspacePaths) -> None:
                     mode="allow_write",
                     method="sync_market",
                 )
-            chosen_adapters = ["tr_evds", "tr_spk"]
+            chosen_adapters = ["tr_evds", "tr_spk", "tr_tcmb_ppk"]
             if adapters:
                 bad = [a for a in adapters if a not in _MARKET_ADAPTERS]
                 if bad:

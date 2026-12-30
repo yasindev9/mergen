@@ -88,7 +88,8 @@ def run_parse(
     adapters = {
         a.manifest.id: a
         for a in load_enabled_adapters(
-            adapter_ids or ["tr_tefas", "tr_evds", "tr_spk", "tr_kap", "tr_kap_oda"]
+            adapter_ids
+            or ["tr_tefas", "tr_evds", "tr_spk", "tr_kap", "tr_kap_oda", "tr_tcmb_ppk"]
         )
     }
     conn = open_write_connection(paths.db_path)

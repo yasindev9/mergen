@@ -1,0 +1,14 @@
+id: tr_tcmb_ppk
+slots:
+  - regulatory
+adapter_version: "0.1.0"
+schema_version: "1.0"
+entrypoint: "mergen.adapters.tr.tcmb_ppk.adapter:TcmbPpkAdapter"
+mode: http_fetch
+source_name: "TCMB Para Politikası Kurulu (PPK) Takvimi ve Duyuruları"
+source_base_url: "https://www.tcmb.gov.tr"
+rate_limit_rps: 0.5
+supports_incremental: true
+required_env_vars: []
+optional_extras: []
+license_notes: "Kamuya açık resmî TCMB PPK karar ve toplantı özeti duyuruları."

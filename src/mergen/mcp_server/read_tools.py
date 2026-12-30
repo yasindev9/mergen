@@ -1,4 +1,4 @@
-"""Fourteen strictly read-only MCP tools (`mode=ro` + `PRAGMA query_only = ON`)."""
+"""Fifteen strictly read-only MCP tools (`mode=ro` + `PRAGMA query_only = ON`)."""
 
 from __future__ import annotations
 
@@ -16,8 +16,14 @@ from mergen.analysis.event_chain import (
     _prepare_event_text,
     _prepare_target,
 )
+from mergen.analysis.fund_metrics import TimePoint, detect_fund_profile
 from mergen.analysis.graph_signals import find_single_item_co_occurrences
 from mergen.analysis.portfolio_diff import HoldingPosition, PortfolioSnapshot, diff_snapshots
+from mergen.analysis.portfolio_sim import (
+    AssetPriceSeries,
+    SimulatedLotInput,
+)
+from mergen.analysis.portfolio_sim import simulate_portfolio as _simulate_portfolio
 from mergen.analysis.windows import resolve_window
 from mergen.config import WorkspacePaths
 from mergen.domain.errors import ConfigError
@@ -403,7 +409,7 @@ def register_read_tools(
     *,
     mode: McpMode,
 ) -> None:
-    """Register all 14 read-only research tools backed by SQLite `mode=ro`."""
+    """Register all 15 read-only research tools backed by SQLite `mode=ro`."""
 
     @server.tool(
         name="get_workspace_status",
@@ -1692,3 +1698,201 @@ def register_read_tools(
             )
         except Exception as exc:
             return error_envelope(exc, mode=mode, method="list_review_items")
+
+    @server.tool(
+        name="simulate_portfolio",
+        description=(
+            "Pure read-only multi-asset / DCA / bank-spread / reference-stopaj / Fisher "
+            "real-return / break-even calculator (zero DB writes, zero personal data stored, "
+            "zero investment advice). Pass `lots` as a list of objects: "
+            "`{asset, date, amount_try, spread_pct?, is_tefas_traded?}`, where `asset` is a "
+            "local fund code (e.g. `RBH`), `GOLD_GRAM` (`TP.ALTINPIYASA.KAP02 / 1000`), "
+            "`USD` (`TP.DK.USD.A.YTL`), or `EUR` (`TP.DK.EUR.A.YTL`)."
+        ),
+        annotations=_RO_ANNOTATIONS,
+    )
+    def simulate_portfolio_tool(
+        lots: list[dict[str, Any]],
+        as_of: str | None = None,
+        include_stopaj: bool = True,
+    ) -> dict[str, Any]:
+        try:
+            _require_db(paths)
+            if not lots or len(lots) > 100:
+                return build_envelope(
+                    "error",
+                    reason="Provide between 1 and 100 purchase lots.",
+                    mode=mode,
+                    method="simulate_portfolio",
+                )
+            parsed_lots: list[SimulatedLotInput] = []
+            for raw_lot in lots:
+                asset_code = str(raw_lot.get("asset") or "").strip().upper()
+                p_date = str(raw_lot.get("date") or raw_lot.get("purchase_date") or "").strip()
+                if not asset_code or not p_date:
+                    return build_envelope(
+                        "error",
+                        reason="Each lot requires `asset` and `date` (YYYY-MM-DD).",
+                        mode=mode,
+                        method="simulate_portfolio",
+                    )
+                amount = float(raw_lot.get("amount_try") or 0.0)
+                spread = float(raw_lot.get("spread_pct") or 0.0)
+                tefas_flag = raw_lot.get("is_tefas_traded")
+                parsed_lots.append(
+                    SimulatedLotInput(
+                        asset=asset_code,
+                        purchase_date=p_date,
+                        amount_try=amount,
+                        spread_pct=spread,
+                        is_tefas_traded=bool(tefas_flag) if tefas_flag is not None else None,
+                    )
+                )
+
+            ro = open_readonly_connection(paths.db_path)
+            try:
+                cutoff = as_of or _default_as_of(ro)
+                cut_pub = _cutoff_upper(cutoff) if cutoff else None
+                spot_map: dict[str, tuple[str, str, str, str, float]] = {
+                    "GOLD_GRAM": (
+                        "TP.ALTINPIYASA.KAP02",
+                        "index_close",
+                        "gold_gram",
+                        "BİST Altın (TL/gram)",
+                        1000.0,
+                    ),
+                    "USD": (
+                        "TP.DK.USD.A.YTL",
+                        "fx_rate",
+                        "usd",
+                        "TCMB USD/TRY",
+                        1.0,
+                    ),
+                    "EUR": (
+                        "TP.DK.EUR.A.YTL",
+                        "fx_rate",
+                        "eur",
+                        "TCMB EUR/TRY",
+                        1.0,
+                    ),
+                }
+                series_map: dict[str, AssetPriceSeries] = {}
+                for asset_key in {lot.asset for lot in parsed_lots}:
+                    if asset_key in spot_map:
+                        evds_code, m_name, kind, label, div = spot_map[asset_key]
+                        sql_p: list[Any] = [evds_code, m_name]
+                        pub_sql = ""
+                        if cut_pub:
+                            pub_sql = "AND o.published_at <= ?"
+                            sql_p.append(cut_pub)
+                        rows = ro.execute(
+                            f"""
+                            SELECT o.effective_date, o.value_num
+                            FROM observations o
+                            JOIN entities e ON e.id = o.subject_id
+                            WHERE o.subject_type = 'entity'
+                              AND e.primary_code = ?
+                              AND o.metric_name = ? {pub_sql}
+                            ORDER BY o.effective_date ASC
+                            """,
+                            sql_p,
+                        ).fetchall()
+                        if rows:
+                            series_map[asset_key] = AssetPriceSeries(
+                                asset=asset_key,
+                                asset_kind=kind,
+                                display_name=label,
+                                profile_key=kind,
+                                points=tuple(
+                                    TimePoint(str(r[0]), float(r[1])) for r in rows
+                                ),
+                                price_divisor=div,
+                            )
+                        continue
+
+                    fund_row = _resolve_entity_row(ro, asset_key)
+                    if fund_row is None or str(fund_row["entity_type"]) != "fund":
+                        continue
+                    f_id = str(fund_row["id"])
+                    f_name = str(fund_row["canonical_name"])
+                    sql_f: list[Any] = [f_id]
+                    pub_sql = ""
+                    if cut_pub:
+                        pub_sql = "AND published_at <= ?"
+                        sql_f.append(cut_pub)
+                    p_rows = ro.execute(
+                        f"""
+                        SELECT effective_date, value_num FROM observations
+                        WHERE subject_type = 'entity' AND subject_id = ?
+                          AND metric_name = 'nav_price' {pub_sql}
+                        ORDER BY effective_date ASC
+                        """,
+                        sql_f,
+                    ).fetchall()
+                    alloc_rows = ro.execute(
+                        f"""
+                        SELECT metric_name, value_num FROM observations
+                        WHERE subject_type = 'entity' AND subject_id = ?
+                          AND metric_name LIKE 'alloc_%' {pub_sql}
+                          AND effective_date = (
+                              SELECT MAX(effective_date) FROM observations
+                              WHERE subject_type = 'entity' AND subject_id = ?
+                                AND metric_name LIKE 'alloc_%' {pub_sql}
+                          )
+                        """,
+                        [*sql_f, *sql_f],
+                    ).fetchall()
+                    mix = {
+                        str(r[0]).removeprefix("alloc_"): float(r[1])
+                        for r in alloc_rows
+                    }
+                    prof = detect_fund_profile(fund_name=f_name, latest_asset_mix=mix)
+                    if p_rows:
+                        series_map[asset_key] = AssetPriceSeries(
+                            asset=asset_key,
+                            asset_kind="fund",
+                            display_name=f_name,
+                            profile_key=prof.profile_key,
+                            points=tuple(
+                                TimePoint(str(r[0]), float(r[1])) for r in p_rows
+                            ),
+                        )
+
+                cpi_args: list[Any] = []
+                cpi_pub = ""
+                if cut_pub:
+                    cpi_pub = "AND o.published_at <= ?"
+                    cpi_args.append(cut_pub)
+                cpi_rows = ro.execute(
+                    f"""
+                    SELECT o.effective_date, o.value_num
+                    FROM observations o
+                    JOIN entities e ON e.id = o.subject_id
+                    WHERE o.subject_type = 'entity'
+                      AND e.primary_code = 'TP.TUKFIY2025.GENEL'
+                      AND o.metric_name = 'cpi_index' {cpi_pub}
+                    ORDER BY o.effective_date ASC
+                    """,
+                    cpi_args,
+                ).fetchall()
+                cpi_pts = [TimePoint(str(r[0]), float(r[1])) for r in cpi_rows]
+            finally:
+                ro.close()
+
+            sim = _simulate_portfolio(
+                parsed_lots,
+                series_map,
+                cpi_points=cpi_pts,
+                include_stopaj=include_stopaj,
+                as_of=cutoff,
+            )
+            return build_envelope(
+                "ok" if sim.lots else "not_found",
+                sim,
+                reason=None if sim.lots else "No matching local price series found for lots.",
+                as_of=sim.as_of,
+                method="simulate_portfolio",
+                mode=mode,
+            )
+        except Exception as exc:
+            return error_envelope(exc, mode=mode, method="simulate_portfolio")
