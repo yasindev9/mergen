@@ -1022,7 +1022,7 @@ def register_read_tools(
                     method="list_review_items",
                 )
             cap = _clamp_limit(limit, maximum=200)
-            reviews = list_reviews(paths, status=chosen, limit=cap)  # type: ignore[arg-type]
+            reviews = list_reviews(paths, status=chosen, limit=cap)
             aliases = (
                 list_aliases(paths, query=query, include_inactive=True, limit=cap)
                 if include_aliases

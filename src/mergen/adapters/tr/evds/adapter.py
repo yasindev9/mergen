@@ -33,9 +33,15 @@ DEFAULT_SERIES: tuple[tuple[str, str, PriceAdjustment], ...] = (
     ("TP.MK.G.MALI", "BİST Mali Getiri Endeksi (XUMAL)", "total_return"),
     ("TP.MK.G.SINAI", "BİST Sınai Getiri Endeksi (XUSIN)", "total_return"),
     ("TP.MK.G.TEKNOLOJI", "BİST Teknoloji Getiri Endeksi (XUTEK)", "total_return"),
+    ("TP.ALTINPIYASA.KAP02", "BİST Altın Kapanış Fiyatı (TL/kg)", "raw"),
+    ("TP.ALTINPIYASA.KAP03", "BİST Altın Kapanış Fiyatı (USD/ons)", "raw"),
+    ("TP.DK.USD.A.YTL", "TCMB USD/TRY Döviz Alış Kuru", "not_applicable"),
+    ("TP.DK.EUR.A.YTL", "TCMB EUR/TRY Döviz Alış Kuru", "not_applicable"),
     ("TP.APIFON4", "TCMB Ağırlıklı Ortalama Fonlama Maliyeti (AOFM)", "not_applicable"),
 )
 _RATE_SERIES_CODES = frozenset({"TP.APIFON4"})
+_FX_SERIES_CODES = frozenset({"TP.DK.USD.A.YTL", "TP.DK.EUR.A.YTL"})
+_USD_SERIES_CODES = frozenset({"TP.ALTINPIYASA.KAP03"})
 
 
 class EvdsAdapter:
@@ -221,13 +227,18 @@ class EvdsAdapter:
         )
         published_at = raw.published_at or iso_date
         is_rate = series_code in _RATE_SERIES_CODES
+        is_fx = series_code in _FX_SERIES_CODES
+        is_usd = series_code in _USD_SERIES_CODES
+        metric_name = "policy_rate_pct" if is_rate else ("fx_rate" if is_fx else "index_close")
+        unit = "pct" if is_rate else ("currency" if is_fx else "index_points")
+        currency = None if is_rate else ("USD" if is_usd else "TRY")
         obs = Observation.create(
             subject_type="entity",
             subject_id=entity.id,
-            metric_name="policy_rate_pct" if is_rate else "index_close",
+            metric_name=metric_name,
             value_num=num,
-            unit="pct" if is_rate else "index_points",
-            currency=None if is_rate else "TRY",
+            unit=unit,
+            currency=currency,
             price_adjustment=adjustment,
             effective_date=iso_date,
             published_at=published_at,

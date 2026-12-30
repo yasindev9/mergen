@@ -8,10 +8,15 @@ from dataclasses import dataclass
 from mergen.adapters.tr.kap.ocr import OcrRow
 from mergen.domain.errors import RecordValidationError
 
-_ISIN_RE = re.compile(r"(?<![A-Z])(?P<isin>TR[A-Z0-9]{10})(?![A-Z0-9])")
+# International ISO 6166 ISIN (12 alnum chars, validated via Luhn mod-10 check digit)
+_ISIN_RE = re.compile(r"(?<![A-Z])(?P<isin>[A-Z]{2}[A-Z0-9]{9}[0-9O])(?![A-Z0-9])")
+_CODE_TOKEN_RE = re.compile(r"^[A-Z0-9][A-Z0-9.\-]{1,15}$")
 _NUMBER_RE = re.compile(r"^-?\d[\d.,]*$")
-_TICKER_SPLIT_RE = re.compile(r"^(?P<ticker>[A-Z0-9]{3,6})\s+(?P<rest>.+)$")
-_TICKER_ONLY_RE = re.compile(r"^[A-Z0-9]{3,6}$")
+_TICKER_SPLIT_RE = re.compile(r"^(?P<ticker>[A-Z0-9]{2,6})\s+(?P<rest>.+)$")
+_TICKER_ONLY_RE = re.compile(r"^[A-Z0-9]{2,6}$")
+_IGNORE_SHORT_TICKERS = frozenset(
+    {"US", "TR", "GB", "DE", "IE", "KY", "NL", "FR", "CH", "JP", "CA", "TL", "NO", "AT", "IN"}
+)
 _DATE_TOKEN_RE = re.compile(r"\d{2}/\d{2}/\d{2,4}")
 _NOISE_NAME_RE = re.compile(r"^[-/]+$|^TL$|^USD$|^EUR$")
 
@@ -85,9 +90,9 @@ def _parse_number(text: str) -> float | None:
         else:
             normalized = cleaned.replace(".", "").replace(",", ".")
     elif "," in cleaned:
-        # Single comma followed by <=2 digits indicates decimal separator
+        # Single comma with !=3 trailing digits is a Turkish decimal comma (`9,80`, `22,191720`).
         parts = cleaned.split(",")
-        if len(parts) == 2 and len(parts[1]) <= 2:
+        if len(parts) == 2 and len(parts[1]) != 3:
             normalized = cleaned.replace(",", ".")
         else:
             normalized = cleaned.replace(",", "")
@@ -102,13 +107,59 @@ def _parse_number(text: str) -> float | None:
 _NON_EQUITY_ISIN_PREFIXES = ("TRT", "TRF", "TRB", "TRD", "TRN", "TRS", "TRY")
 
 
+def _find_valid_isin(text: str) -> str | None:
+    """Return first valid ISIN in `text` (strict ISO 6166 for foreign, OCR-tolerant for `TR`)."""
+    upper = text.upper().replace(" ", "")
+    for m in _ISIN_RE.finditer(upper):
+        raw = m.group("isin")
+        if raw.startswith("TR"):
+            # Preserve OCR-tolerant Turkish ISINs (e.g. sukuk serial typos on scanned PDRs).
+            return _repair_isin_ocr(raw)
+        if _is_valid_isin(raw):
+            return raw
+    return None
+
+
+def _is_non_equity_instrument(section: str, code: str) -> bool:
+    if section not in ("A_PAY", "GY"):
+        return True
+    if code.startswith(_NON_EQUITY_ISIN_PREFIXES):
+        return True
+    # Darphane gold certificate (`ALTIN.S1`) or synthetic non-ISIN codes are not equities.
+    if code.startswith("ALTIN") or "." in code or not _is_valid_isin(code):
+        return True
+    return False
+
+
+_TR_FOLD = str.maketrans(
+    {
+        "İ": "I",
+        "ı": "I",
+        "i": "I",
+        "Ş": "S",
+        "ş": "S",
+        "Ğ": "G",
+        "ğ": "G",
+        "Ç": "C",
+        "ç": "C",
+        "Ö": "O",
+        "ö": "O",
+        "Ü": "U",
+        "ü": "U",
+    }
+)
+
+
+def _fold_compact(text: str) -> str:
+    return text.translate(_TR_FOLD).upper().replace(" ", "")
+
+
 def _detect_section(line_text: str, current_section: str) -> str:
-    tr_fold = str.maketrans(
-        {"İ": "I", "Ş": "S", "Ğ": "G", "Ç": "C", "Ö": "O", "Ü": "U"}
-    )
-    compact = line_text.upper().translate(tr_fold).replace(" ", "")
+    compact = _fold_compact(line_text)
     if (
         "A.PAY" in compact
+        or "HISSEYABANCI" in compact
+        or "YABANCIHISSE" in compact
         or compact in ("APAY", "HISSESENETLERI", "PAYLAR")
     ):
         return "A_PAY"
@@ -125,15 +176,21 @@ def _detect_section(line_text: str, current_section: str) -> str:
         return "B_BORC"
     if "C.KIRA" in compact or ("KIRASERTIF" in compact and "C." in compact):
         return "C_KIRA"
+    if "E.ALTIN" in compact or "KIYMETLIMADEN" in compact:
+        return "E_METAL"
     if "TERSREPO" in compact or "TAKASBANK" in compact:
         return "TERS_REPO"
-    if "YATIRIMFON" in compact and "TOPLAM" not in compact:
+    if "G.DIGER" in compact or "DIGERVARLIKLAR" in compact:
+        return "OTHER"
+    if "G.8" in compact or ("YATIRIMFON" in compact and "TOPLAM" not in compact):
         return "FON"
+    if "G.4" in compact or "G.9" in compact or "KATILIMHES" in compact or "KATHES" in compact:
+        return "KATHES"
     if "GYS" in compact and "TOPLAM" not in compact and len(compact) <= 6:
         return "GYS"
     if compact.startswith("GY") and "TOPLAM" not in compact and len(compact) <= 4:
         return "GY"
-    if "KATHES" in compact or "KATILMAHES" in compact or compact == "MEVDUAT":
+    if compact == "MEVDUAT":
         return "KATHES"
     return current_section
 
@@ -180,11 +237,11 @@ def _extract_ticker_and_name(left_texts: list[str], isin: str) -> tuple[str, str
     first = filtered[0]
     rest_parts = filtered[1:]
 
-    if _TICKER_ONLY_RE.match(first):
+    if _TICKER_ONLY_RE.match(first) and first not in _IGNORE_SHORT_TICKERS:
         return first, " ".join(rest_parts).strip() or first
 
     split_match = _TICKER_SPLIT_RE.match(first)
-    if split_match:
+    if split_match and split_match.group("ticker") not in _IGNORE_SHORT_TICKERS:
         ticker = split_match.group("ticker")
         name = " ".join([split_match.group("rest"), *rest_parts]).strip()
         return ticker, name
@@ -228,19 +285,42 @@ def parse_pdr_rows(rows: list[OcrRow]) -> tuple[list[PdrHolding], dict[str, floa
     section = "A_PAY"
     holdings: list[PdrHolding] = []
     group_totals: dict[str, float] = {}
+    legacy_val_x: float | None = None
+    legacy_oran_x: float | None = None
 
     for idx, row in enumerate(ordered_rows):
         joined = " ".join(c.text for c in row.cells).strip()
-        upper_compact = joined.upper().replace(" ", "")
+        upper_compact = _fold_compact(joined)
 
-        if "III-FON" in upper_compact or "PORTFOYDEGERITABLOSU" in upper_compact:
+        if (
+            "III-FON" in upper_compact
+            or "3-FON" in upper_compact
+            or "3.FON" in upper_compact
+            or "PORTFOYDEGERITABLOSU" in upper_compact
+        ):
             in_section_iii = True
             continue
         if in_section_iii and (
-            "IV-FON" in upper_compact or "TOPLAMDEGERTABLOSU" in upper_compact
+            "IV-FON" in upper_compact
+            or "4-FON" in upper_compact
+            or "4.FON" in upper_compact
+            or "TOPLAMDEGERTABLOSU" in upper_compact
+            or "TOPLAMDEGERITABLOSU" in upper_compact
+            or "PORTFOYGECMISI" in upper_compact
         ):
             break
         if not in_section_iii:
+            continue
+
+        # Detect legacy KAP PDR column layout (`İhraçcı | Nominal | Rayiç Değer | Oran (%)`).
+        if "RAYIC" in upper_compact and "ORAN" in upper_compact:
+            for c in row.cells:
+                cf = _fold_compact(c.text)
+                if cf == "RAYIC":
+                    legacy_val_x = c.x_ratio
+                elif cf.startswith("ORAN") and 0.55 <= c.x_ratio < 0.80:
+                    legacy_oran_x = c.x_ratio
+            section = _detect_section(joined, section)
             continue
 
         section = _detect_section(joined, section)
@@ -253,29 +333,124 @@ def parse_pdr_rows(rows: list[OcrRow]) -> tuple[list[PdrHolding], dict[str, floa
                 group_totals["C_KIRA_FTD"] = ftd_val
             continue
 
-        # Locate an ISIN token in the row
-        isin_cell_idx: int | None = None
-        isin_code: str | None = None
-        for c_idx, cell in enumerate(row.cells):
-            m = _ISIN_RE.search(cell.text.upper().replace(" ", ""))
-            if m:
-                isin_cell_idx = c_idx
-                isin_code = _repair_isin_ocr(m.group("isin"))
-                break
-        if isin_code is None or isin_cell_idx is None:
+        # Skip headers, totals, and page footers before attempting row code extraction.
+        if (
+            "ISINKODU" in upper_compact
+            or "TOPLAMI" in upper_compact
+            or upper_compact.startswith("SAYFANO")
+        ):
             continue
 
-        # Skip header/total rows defensively
-        if "ISINKODU" in upper_compact:
+        # Handle legacy `Rayiç Değer | Oran (%)` rows cleanly when that header was detected.
+        if legacy_oran_x is not None:
+            ftd_leg = _pick_column_number(row, (legacy_oran_x - 0.03, legacy_oran_x + 0.06))
+            if ftd_leg is None or ftd_leg < -100 or ftd_leg > 100:
+                continue
+            code_found = _find_valid_isin(joined)
+            leg_synth = False
+            if code_found is None:
+                for c in row.cells:
+                    if 0.14 <= c.x_ratio < 0.25:
+                        tok = c.text.strip().upper().split("-", 1)[0]
+                        if (
+                            _CODE_TOKEN_RE.match(tok)
+                            and any(ch.isalpha() for ch in tok)
+                            and tok not in ("TL", "USD", "EUR", "GBP", "TRY")
+                            and not _NUMBER_RE.match(tok)
+                        ):
+                            code_found = tok
+                            leg_synth = True
+                            break
+            if code_found is None:
+                continue
+            val_lo = (legacy_val_x - 0.06) if legacy_val_x is not None else (legacy_oran_x - 0.16)
+            val_leg = _pick_column_number(row, (val_lo, legacy_oran_x - 0.015))
+            issuer_parts = [
+                c.text.strip()
+                for c in row.cells
+                if 0.26 <= c.x_ratio < 0.43 and not _NOISE_NAME_RE.match(c.text.strip())
+            ]
+            leg_name = " ".join(issuer_parts).strip() or code_found
+            leg_ticker = code_found[:12] if leg_synth else (code_found[3:8])
+            date_m = _DATE_TOKEN_RE.search(joined)
+            leg_sec = section
+            if "ALTIN" in upper_compact or "SGOLD" in upper_compact:
+                leg_sec = "E_METAL"
+            elif "KIRA" in _fold_compact(joined) or code_found.startswith("TRD"):
+                leg_sec = "C_KIRA"
+            holdings.append(
+                PdrHolding(
+                    section=leg_sec,
+                    is_equity=not _is_non_equity_instrument(leg_sec, code_found),
+                    ticker=leg_ticker,
+                    issuer_name=leg_name,
+                    isin=code_found,
+                    total_value_try=val_leg,
+                    group_pct=None,
+                    total_pct=ftd_leg,
+                    ftd_pct=ftd_leg,
+                    purchase_date=date_m.group(0) if date_m else None,
+                    raw_line=joined[:300],
+                )
+            )
+            continue
+
+        # Locate a validated ISO 6166 ISIN token (domestic `TR...` or foreign `US...`, `KY...`).
+        isin_cell_idx: int | None = None
+        isin_code: str | None = None
+        is_synthetic_code = False
+        for c_idx, cell in enumerate(row.cells):
+            found = _find_valid_isin(cell.text)
+            if found:
+                isin_cell_idx = c_idx
+                isin_code = found
+                break
+
+        # Fallback for ISIN-less certificates, physical gold bars, funds, and deposits
+        # (e.g., `ALTIN.S1`, `SGOLD995`, `ZGOLD.F`, `GLDTR.F`, `3AyaKadarVD-A`) on rows
+        # that carry right-hand percentage columns — only when no adjacent line holds an ISIN
+        # so wrapped equity lines (`AMZN`, `THYAO`, `ANT`) are never double-counted.
+        has_right_nums = any(
+            c.x_ratio >= 0.85 and _parse_number(c.text) is not None for c in row.cells
+        )
+        if isin_code is None and has_right_nums:
+            neighbor_has_isin = False
+            for d_off in (-2, -1, 1, 2):
+                nb_i = idx + d_off
+                if not (0 <= nb_i < len(ordered_rows)):
+                    continue
+                nb_r = ordered_rows[nb_i]
+                if nb_r.page != row.page or abs(nb_r.y_ratio - row.y_ratio) > 0.03:
+                    continue
+                if any(_find_valid_isin(nc.text) for nc in nb_r.cells):
+                    neighbor_has_isin = True
+                    break
+            if not neighbor_has_isin:
+                for c_idx, cell in enumerate(row.cells):
+                    if 0.09 <= cell.x_ratio < 0.19:
+                        raw_tok = cell.text.strip().upper()
+                        allowed_sec = section in ("E_METAL", "KATHES", "FON")
+                        is_known_shape = raw_tok.startswith("ALTIN") or raw_tok.endswith(".F")
+                        if (
+                            (allowed_sec or is_known_shape)
+                            and _CODE_TOKEN_RE.match(raw_tok)
+                            and any(ch.isalpha() for ch in raw_tok)
+                            and raw_tok
+                            not in ("TL", "USD", "EUR", "GBP", "TRY", "GRUP", "ARA", "PAY")
+                            and not _NUMBER_RE.match(raw_tok)
+                        ):
+                            isin_cell_idx = c_idx
+                            isin_code = raw_tok
+                            is_synthetic_code = True
+                            break
+
+        if isin_code is None or isin_cell_idx is None:
             continue
 
         # Digital PDFs sometimes wrap long issuer names so the ISIN sits on a line
         # below/above the numeric row. Borrow numbers + ticker from the nearest neighbor
         # on the same page that carries right-hand percentages and has no ISIN of its own.
         source_num_row = row
-        has_right_nums = any(
-            c.x_ratio >= 0.85 and _parse_number(c.text) is not None for c in row.cells
-        )
         if not has_right_nums:
             already_parsed_same_isin = False
             for direction in (-1, 1):
@@ -287,17 +462,18 @@ def parse_pdr_rows(rows: list[OcrRow]) -> tuple[list[PdrHolding], dict[str, floa
                     nb = ordered_rows[nb_idx]
                     if nb.page != row.page or abs(nb.y_ratio - row.y_ratio) > 0.09:
                         break
-                    nb_joined = " ".join(c.text for c in nb.cells).upper().replace(" ", "")
+                    nb_joined = _fold_compact(" ".join(c.text for c in nb.cells))
                     # Never cross a total boundary or another security's ISIN row.
                     # If the neighbor already carries this same ISIN AND its own numbers
                     # (e.g. `<ISIN>_Rep.`), skip this wrapped continuation line to avoid
                     # double-counting the exact same lot.
                     if "TOPLAM" in nb_joined:
                         break
-                    nb_isins = {
-                        _repair_isin_ocr(m.group("isin"))
-                        for m in _ISIN_RE.finditer(nb_joined)
-                    }
+                    nb_isins = set()
+                    for nb_c in nb.cells:
+                        nb_hit = _find_valid_isin(nb_c.text)
+                        if nb_hit:
+                            nb_isins.add(nb_hit)
                     if nb_isins and nb_isins != {isin_code}:
                         break
                     if any(
@@ -315,63 +491,95 @@ def parse_pdr_rows(rows: list[OcrRow]) -> tuple[list[PdrHolding], dict[str, floa
             if already_parsed_same_isin:
                 continue
 
-        left_cells = [
-            c.text
-            for c in row.cells[:isin_cell_idx]
-            if c.x_ratio < 0.19 and not _NOISE_NAME_RE.match(c.text.strip())
-        ]
-        if source_num_row is not row:
-            nb_left = [
+        if is_synthetic_code:
+            # In templates like Ziraat's PDF, ticker sits at x~0.12 and issuer sits at x~0.20..0.28.
+            ticker = isin_code[:12]
+            right_name = [
+                c.text.strip()
+                for c in row.cells[isin_cell_idx + 1 :]
+                if 0.18 <= c.x_ratio < 0.28 and not _NOISE_NAME_RE.match(c.text.strip())
+            ]
+            # Also collect wrapped issuer words on the next line (x~0.20..0.28).
+            if idx + 1 < len(ordered_rows) and ordered_rows[idx + 1].page == row.page:
+                nxt = ordered_rows[idx + 1]
+                nxt_txt = " ".join(c.text for c in nxt.cells)
+                if (
+                    (nxt.y_ratio - row.y_ratio) <= 0.018
+                    and not _find_valid_isin(nxt_txt)
+                    and "TOPLAM" not in _fold_compact(nxt_txt)
+                    and "GRUP" not in _fold_compact(nxt_txt)
+                    and not any(
+                        c.x_ratio >= 0.85 and _parse_number(c.text) is not None
+                        for c in nxt.cells
+                    )
+                ):
+                    right_name.extend(
+                        c.text.strip()
+                        for c in nxt.cells
+                        if 0.18 <= c.x_ratio < 0.28
+                        and not _NOISE_NAME_RE.match(c.text.strip())
+                    )
+            issuer_name = re.sub(r"\s+", " ", " ".join(right_name)).strip() or ticker
+        else:
+            left_cells = [
                 c.text
-                for c in source_num_row.cells
+                for c in row.cells[:isin_cell_idx]
                 if c.x_ratio < 0.19 and not _NOISE_NAME_RE.match(c.text.strip())
             ]
-            # Keep the ticker/start of name from the anchor numeric row before wrapped tokens.
-            left_cells = [*nb_left, *left_cells]
-        # Merge adjacent name continuation lines directly above/below in the issuer column
-        name_above: list[str] = []
-        if idx > 0 and ordered_rows[idx - 1].page == row.page:
-            prev = ordered_rows[idx - 1]
-            prev_gap = row.y_ratio - prev.y_ratio
-            prev_text = " ".join(c.text for c in prev.cells)
-            prev_upper = prev_text.upper().replace(" ", "")
-            prev_is_ending = prev_upper.endswith(("A.S.", "A.S", "T.A.S.", "TIC.AS", "TIC.A.S."))
-            if (
-                prev_gap <= 0.018
-                and not prev_is_ending
-                and not _ISIN_RE.search(prev_upper)
-            ):
-                prev_name = [
-                    c.text.strip()
-                    for c in prev.cells
-                    if 0.055 <= c.x_ratio < 0.175
-                    and "IHRACCI" not in c.text.upper()
-                    and "PAY" not in c.text.upper()
+            if source_num_row is not row:
+                nb_left = [
+                    c.text
+                    for c in source_num_row.cells
+                    if c.x_ratio < 0.19 and not _NOISE_NAME_RE.match(c.text.strip())
                 ]
-                if prev_name and len(prev.cells) <= 2:
-                    name_above = prev_name
+                # Keep the ticker/start of name from the anchor numeric row before wrapped tokens.
+                left_cells = [*nb_left, *left_cells]
+            # Merge adjacent name continuation lines directly above/below in the issuer column
+            name_above: list[str] = []
+            if idx > 0 and ordered_rows[idx - 1].page == row.page:
+                prev = ordered_rows[idx - 1]
+                prev_gap = row.y_ratio - prev.y_ratio
+                prev_text = " ".join(c.text for c in prev.cells)
+                prev_upper = prev_text.upper().replace(" ", "")
+                prev_is_ending = prev_upper.endswith(
+                    ("A.S.", "A.S", "T.A.S.", "TIC.AS", "TIC.A.S.")
+                )
+                if (
+                    prev_gap <= 0.018
+                    and not prev_is_ending
+                    and _find_valid_isin(prev_upper) is None
+                ):
+                    prev_name = [
+                        c.text.strip()
+                        for c in prev.cells
+                        if 0.055 <= c.x_ratio < 0.175
+                        and "IHRACCI" not in _fold_compact(c.text)
+                        and "PAY" not in _fold_compact(c.text)
+                    ]
+                    if prev_name and len(prev.cells) <= 2:
+                        name_above = prev_name
 
-        name_below: list[str] = []
-        if idx + 1 < len(ordered_rows) and ordered_rows[idx + 1].page == row.page:
-            nxt = ordered_rows[idx + 1]
-            nxt_gap = nxt.y_ratio - row.y_ratio
-            nxt_text = " ".join(c.text for c in nxt.cells)
-            if nxt_gap <= 0.018 and not _ISIN_RE.search(nxt_text.upper().replace(" ", "")):
-                nxt_name = [
-                    c.text.strip()
-                    for c in nxt.cells
-                    if 0.055 <= c.x_ratio < 0.175
-                    and "TOPLAM" not in nxt_text.upper()
-                    and "GRUP" not in nxt_text.upper()
-                ]
-                if nxt_name and len(nxt.cells) <= 2:
-                    name_below = nxt_name
+            name_below: list[str] = []
+            if idx + 1 < len(ordered_rows) and ordered_rows[idx + 1].page == row.page:
+                nxt = ordered_rows[idx + 1]
+                nxt_gap = nxt.y_ratio - row.y_ratio
+                nxt_text = " ".join(c.text for c in nxt.cells)
+                if nxt_gap <= 0.018 and _find_valid_isin(nxt_text) is None:
+                    nxt_name = [
+                        c.text.strip()
+                        for c in nxt.cells
+                        if 0.055 <= c.x_ratio < 0.175
+                        and "TOPLAM" not in _fold_compact(nxt_text)
+                        and "GRUP" not in _fold_compact(nxt_text)
+                    ]
+                    if nxt_name and len(nxt.cells) <= 2:
+                        name_below = nxt_name
 
-        ticker, base_name = _extract_ticker_and_name(left_cells, isin_code)
-        full_name_parts = [p for p in (*name_above, base_name, *name_below) if p]
-        issuer_name = " ".join(full_name_parts).strip() or ticker
-        # Avoid accidentally duplicating ticker inside issuer_name
-        issuer_name = re.sub(r"\s+", " ", issuer_name)
+            ticker, base_name = _extract_ticker_and_name(left_cells, isin_code)
+            full_name_parts = [p for p in (*name_above, base_name, *name_below) if p]
+            issuer_name = " ".join(full_name_parts).strip() or ticker
+            # Avoid accidentally duplicating ticker inside issuer_name
+            issuer_name = re.sub(r"\s+", " ", issuer_name)
 
         total_val = _pick_column_number(source_num_row, _TOTAL_VALUE_X)
         group_pct = _pick_column_number(source_num_row, _GROUP_PCT_X)
@@ -379,7 +587,7 @@ def parse_pdr_rows(rows: list[OcrRow]) -> tuple[list[PdrHolding], dict[str, floa
         ftd_pct = _pick_column_number(source_num_row, _FTD_PCT_X)
         if ftd_pct is None:
             # Fallback to the rightmost numeric token on the row if x drifted slightly
-            # (digital KAP templates place FTD% around x=0.944 instead of x=0.962).
+            # (digital KAP templates place FTD% around x=0.93..0.944 instead of x=0.962).
             nums = [
                 (c.x_ratio, _parse_number(c.text))
                 for c in source_num_row.cells
@@ -398,9 +606,7 @@ def parse_pdr_rows(rows: list[OcrRow]) -> tuple[list[PdrHolding], dict[str, floa
         num_joined = " ".join(c.text for c in source_num_row.cells).strip()
         date_match = _DATE_TOKEN_RE.search(f"{joined} {num_joined}")
         purchase_date = date_match.group(0) if date_match else None
-        is_equity = section in ("A_PAY", "GY") and not isin_code.startswith(
-            _NON_EQUITY_ISIN_PREFIXES
-        )
+        is_equity = not _is_non_equity_instrument(section, isin_code)
 
         holdings.append(
             PdrHolding(

@@ -130,6 +130,32 @@ def detect_fund_profile(
             benchmark_eligible=False,
         )
 
+    foreign_eq_pct = latest_asset_mix.get("yhs", 0.0)
+    if foreign_eq_pct >= equity_min_pct:
+        return FundProfile(
+            profile_key="foreign_equity",
+            label_tr="Katılım · Yabancı Hisse" if is_participation else "Yabancı Hisse Yoğun",
+            equity_weight_pct=foreign_eq_pct,
+            is_participation=is_participation,
+            benchmark_eligible=False,
+        )
+
+    metal_pct = sum(
+        latest_asset_mix.get(k, 0.0) for k in ("km", "kmkks", "kmbyf", "kmks", "kmd")
+    )
+    if metal_pct >= 40.0:
+        return FundProfile(
+            profile_key="precious_metals",
+            label_tr=(
+                "Katılım · Kıymetli Maden / Altın"
+                if is_participation
+                else "Kıymetli Maden / Altın"
+            ),
+            equity_weight_pct=hs_pct,
+            is_participation=is_participation,
+            benchmark_eligible=False,
+        )
+
     return FundProfile(
         profile_key="mixed",
         label_tr="Değişken / Karma",
@@ -290,6 +316,11 @@ def _safe_beta(x: np.ndarray, y: np.ndarray, *, window_days: int) -> float | Non
     return beta if np.isfinite(beta) else None
 
 
+_ASSET_BENCHMARK_CODES = frozenset(
+    {"TP.ALTINPIYASA.KAP02", "TP.ALTINPIYASA.KAP03", "TP.DK.USD.A.YTL", "TP.DK.EUR.A.YTL"}
+)
+
+
 def compare_benchmark(
     *,
     profile: FundProfile,
@@ -300,8 +331,9 @@ def compare_benchmark(
     default_lag: int = 1,
     beta_window_days: int = 60,
 ) -> BenchmarkComparison:
-    """Compare fund NAV series with an equity benchmark index using lag alignment."""
-    if not profile.benchmark_eligible:
+    """Compare fund NAV series with an equity, gold, or FX reference using lag alignment."""
+    is_asset_ref = index_code in _ASSET_BENCHMARK_CODES
+    if not profile.benchmark_eligible and not is_asset_ref:
         return BenchmarkComparison(
             index_code=index_code,
             price_adjustment=price_adjustment,
@@ -310,7 +342,7 @@ def compare_benchmark(
             aligned_days=0,
             beta_window_days=beta_window_days,
             reason=f"{profile.label_tr} profili için hisse endeksi beta/korelasyon uygulanmaz.",
-            suggested_alt="Faiz/repo referansı (Faz 4) veya AUM/yatırımcı akışı incelenebilir.",
+            suggested_alt="Altın/döviz veya faiz referansı ve AUM/yatırımcı akışı incelenebilir.",
         )
 
     clean_nav = _clean_sorted(nav_points)

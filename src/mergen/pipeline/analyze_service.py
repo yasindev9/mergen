@@ -146,7 +146,8 @@ def inspect_fund_readiness(paths: WorkspacePaths, query: str) -> FundReadiness:
             SELECT DISTINCT e.id,
                    (SELECT a.alias_text FROM entity_aliases a
                     WHERE a.canonical_entity_id = e.id AND a.is_active = 1
-                      AND a.alias_text LIKE 'TR%'
+                      AND LENGTH(a.alias_text) = 12
+                      AND a.alias_text GLOB '[A-Z][A-Z]*[0-9]'
                     ORDER BY a.created_at ASC LIMIT 1) AS isin
             FROM edges ed
             JOIN entities e ON e.id = ed.dst_entity_id
@@ -695,7 +696,65 @@ def run_analyze(
             for r in health_rows
         )
         warnings: list[str] = []
+        # Check per-fund KAP PDR parse outcomes so rejected PDFs never show a false `KAP PDR ✓`.
+        pdr_stat_rows = ro.execute(
+            """
+            SELECT parse_status, COUNT(*) AS cnt, MIN(parse_error_msg) AS sample_err
+            FROM raw_records
+            WHERE adapter_id = 'tr_kap' AND source_record_id LIKE ?
+            GROUP BY parse_status
+            """,
+            (f"pdr:{fund_code}:%",),
+        ).fetchall()
+        pdr_counts = {str(r["parse_status"]): int(r["cnt"]) for r in pdr_stat_rows}
+        pdr_sample_err = next(
+            (
+                str(r["sample_err"])
+                for r in pdr_stat_rows
+                if r["parse_status"] == "rejected" and r["sample_err"]
+            ),
+            "",
+        )
+        if pdr_counts.get("rejected", 0) > 0:
+            adj_health: list[AdapterHealthInfo] = []
+            for h in adapter_health:
+                if h.adapter_id == "tr_kap":
+                    parsed_n = pdr_counts.get("parsed", 0)
+                    rej_n = pdr_counts["rejected"]
+                    if parsed_n == 0:
+                        adj_health.append(
+                            AdapterHealthInfo(
+                                adapter_id=h.adapter_id,
+                                health_status="rejected",
+                                last_record_date=h.last_record_date,
+                                last_error_code="pdr_rejected",
+                                last_error_message=pdr_sample_err or f"{rej_n} PDR reddedildi",
+                            )
+                        )
+                        warnings.append(
+                            f"tr_kap: {fund_code} için {rej_n} PDR reddedildi"
+                            + (f" ({pdr_sample_err})" if pdr_sample_err else "")
+                        )
+                    else:
+                        adj_health.append(
+                            AdapterHealthInfo(
+                                adapter_id=h.adapter_id,
+                                health_status="degraded",
+                                last_record_date=h.last_record_date,
+                                last_error_code="pdr_partial",
+                                last_error_message=f"{parsed_n} işlendi, {rej_n} reddedildi",
+                            )
+                        )
+                        warnings.append(
+                            f"tr_kap: {fund_code} için {parsed_n} PDR işlendi, {rej_n} reddedildi."
+                        )
+                else:
+                    adj_health.append(h)
+            adapter_health = tuple(adj_health)
+
         for h in adapter_health:
+            if h.last_error_code in ("pdr_rejected", "pdr_partial"):
+                continue
             if h.last_error_code == "unresolved_isin" and h.last_error_message:
                 warnings.append(
                     f"{h.adapter_id} (son genel sync): {h.last_error_message}"
@@ -763,13 +822,34 @@ def run_analyze(
             for r in alloc_rows:
                 asset_mix[str(r["metric_name"]).removeprefix("alloc_")] = float(r["value_num"])
 
-        # EVDS3 benchmark series (XU100 Total Return primary, Price & XTUMY reference)
+        # Pick benchmark/reference series appropriate to the fund's observed asset mix.
+        from mergen.analysis.fund_metrics import detect_fund_profile
+
+        prelim_profile = detect_fund_profile(
+            fund_name=fund.canonical_name,
+            latest_asset_mix=asset_mix,
+            equity_min_pct=float(cfg["equity_fund_min_weight_pct"]),
+        )
+        if prelim_profile.profile_key == "precious_metals":
+            ref_specs: tuple[tuple[str, str, str], ...] = (
+                ("TP.ALTINPIYASA.KAP02", "raw", "index_close"),
+                ("TP.ALTINPIYASA.KAP03", "raw", "index_close"),
+                ("TP.DK.USD.A.YTL", "not_applicable", "fx_rate"),
+            )
+        elif prelim_profile.profile_key == "foreign_equity":
+            ref_specs = (
+                ("TP.DK.USD.A.YTL", "not_applicable", "fx_rate"),
+                ("TP.DK.EUR.A.YTL", "not_applicable", "fx_rate"),
+            )
+        else:
+            ref_specs = (
+                ("TP.MK.G.BILESIK", "total_return", "index_close"),
+                ("TP.MK.F.BILESIK", "raw", "index_close"),
+                ("TP.MK.G.BILESIK.TUM", "total_return", "index_close"),
+            )
+
         benchmark_series: list[tuple[str, str, list[TimePoint]]] = []
-        for idx_code, adjustment in (
-            ("TP.MK.G.BILESIK", "total_return"),
-            ("TP.MK.F.BILESIK", "raw"),
-            ("TP.MK.G.BILESIK.TUM", "total_return"),
-        ):
+        for idx_code, adjustment, metric_key in ref_specs:
             idx_ent = ent_repo.find_by_code(idx_code)
             if idx_ent is None:
                 continue
@@ -778,7 +858,7 @@ def run_analyze(
                 for o in obs_repo.list_series(
                     "entity",
                     idx_ent.id,
-                    "index_close",
+                    metric_key,
                     start_date=resolved_window.start_iso,
                     end_date=resolved_window.end_iso,
                     as_of=resolved_window.as_of_iso,
@@ -805,7 +885,8 @@ def run_analyze(
                    e.id AS eid, e.primary_code, e.canonical_name, o.value_num,
                    (SELECT a.alias_text FROM entity_aliases a
                     WHERE a.canonical_entity_id = e.id AND a.is_active = 1
-                      AND a.alias_text LIKE 'TR%'
+                      AND LENGTH(a.alias_text) = 12
+                      AND a.alias_text GLOB '[A-Z][A-Z]*[0-9]'
                     ORDER BY a.created_at ASC LIMIT 1) AS isin
             FROM edges ed
             JOIN entities e ON e.id = ed.dst_entity_id
@@ -1033,33 +1114,9 @@ def run_analyze(
             )
             for r in edge_rows
         ]
-        non_equity_ids = {
-            str(r["canonical_entity_id"])
-            for r in ro.execute(
-                """
-                SELECT DISTINCT canonical_entity_id, alias_text FROM entity_aliases
-                WHERE is_active = 1 AND alias_text LIKE 'TR%'
-                """
-            ).fetchall()
-            if str(r["alias_text"]).startswith(_NON_EQUITY_ISIN_PREFIXES)
-        }
-        graph_targets = [
-            ChainTarget(
-                entity_id=str(r["id"]),
-                ticker=str(r["primary_code"]),
-                name=str(r["canonical_name"]),
-                is_fund=(str(r["entity_type"]) == "fund"),
-            )
-            for r in label_rows
-            if (
-                str(r["entity_type"]) == "fund"
-                or (
-                    str(r["entity_type"]) == "company"
-                    and str(r["id"]) not in non_equity_ids
-                )
-            )
-            and r["primary_code"]
-        ]
+        # Scope single-item co-occurrences strictly to THIS fund and its own holdings
+        # so unrelated funds in the same SQLite database never leak into Section 5.
+        graph_targets = [fund_target, *company_meta.values()]
         graph_report = compute_graph_signals(
             edges=official_edges,
             entity_labels=entity_labels,
@@ -1168,12 +1225,21 @@ def _build_highlights(
     """Build deterministic, strictly neutral Turkish bullet highlights (no LLM/advice)."""
     bullets: list[str] = []
 
-    # 1) Return vs primary benchmark
+    # 1) Return vs primary benchmark / asset reference
     primary_bm = next(
         (
             b
             for b in metrics.benchmarks
             if b.price_adjustment == "total_return" and b.status == "ok"
+        ),
+        None,
+    )
+    asset_ref_bm = next(
+        (
+            b
+            for b in metrics.benchmarks
+            if b.index_code in ("TP.ALTINPIYASA.KAP02", "TP.DK.USD.A.YTL")
+            and b.status == "ok"
         ),
         None,
     )
@@ -1190,6 +1256,21 @@ def _build_highlights(
                 f"BIST 100 Getiri (%{primary_bm.index_return_pct:+.2f}) karşısında "
                 f"{abs(primary_bm.spread_pts or 0):.2f} puan {diff_word} kaldı{corr_txt}."
             )
+        elif asset_ref_bm is not None and asset_ref_bm.index_return_pct is not None:
+            ref_name = (
+                "BİST Altın (TL/kg)"
+                if asset_ref_bm.index_code == "TP.ALTINPIYASA.KAP02"
+                else "TCMB USD/TRY"
+            )
+            corr_txt = (
+                f" · ertesi gün uyumu {asset_ref_bm.corr_lag1:.3f}"
+                if asset_ref_bm.corr_lag1 is not None
+                else ""
+            )
+            bullets.append(
+                f"Birim pay fiyatı %{metrics.nav.pct_change:+.2f} değişti "
+                f"(referans {ref_name}: %{asset_ref_bm.index_return_pct:+.2f}{corr_txt})."
+            )
         else:
             extra = ""
             if metrics.profile.profile_key == "money_market" and policy_rate_ref is not None:
@@ -1197,6 +1278,10 @@ def _build_highlights(
                 extra = (
                     f" (hisse endeksi uygulanmaz · referans TCMB AOFM {r_date}: %{r_val:.2f}/yıl)"
                 )
+            elif metrics.profile.profile_key == "foreign_equity":
+                extra = " (yurt dışı hisse endeksi EVDS3'te yok; USD/TRY için `market --sync`)"
+            elif metrics.profile.profile_key == "precious_metals":
+                extra = " (BİST Altın verisi için `market --sync`)"
             bullets.append(
                 f"Birim pay fiyatı dönemde %{metrics.nav.pct_change:+.2f} değişti{extra}."
             )

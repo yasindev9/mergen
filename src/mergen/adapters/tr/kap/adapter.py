@@ -31,6 +31,7 @@ from mergen.domain.models import (
     Edge,
     Entity,
     EntityAlias,
+    EntityType,
     Event,
     Evidence,
     Observation,
@@ -352,13 +353,16 @@ class KapPdrAdapter:
         batch.evidence_links.append(("event", report_event.id, report_evd.id))
 
         for h in holdings:
-            # Key company identity by ISIN so occasional OCR ticker glitches
-            # across months map to the same canonical entity.
+            # Key company identity by ISIN (or unique instrument code for ISIN-less
+            # gold/certificate/deposit rows) so OCR glitches map to one entity.
+            ent_type: EntityType = (
+                "company" if (h.is_equity or len(h.isin) == 12) else "security"
+            )
             company = Entity.create(
-                entity_type="company",
+                entity_type=ent_type,
                 canonical_name=h.issuer_name,
                 primary_code=h.ticker,
-                unique_key=h.isin,
+                unique_key=h.isin if len(h.isin) == 12 else f"code:{h.isin}",
                 created_from_raw_id=raw.id,
                 created_at=raw.fetched_at,
             )

@@ -825,7 +825,7 @@ def compact_chain_nodes(nodes: tuple[ChainNode, ...]) -> tuple[ChainNode, ...]:
     """Group repeated KAP ÖDA topics and multi-item hits from the same SPK bulletin."""
     oda_compacted = collapse_repeated_disclosures(nodes)
     result: list[ChainNode] = []
-    spk_groups: dict[tuple[str, str, str | None], list[ChainNode]] = {}
+    spk_groups: dict[tuple[str, str], list[ChainNode]] = {}
 
     for node in oda_compacted:
         if node.node_type != "spk_matched" or node.is_table_row:
@@ -836,9 +836,9 @@ def compact_chain_nodes(nodes: tuple[ChainNode, ...]) -> tuple[ChainNode, ...]:
             result.append(node)
             continue
         bulletin = m.group(1)
-        spk_groups.setdefault((node.date, bulletin, node.portfolio_context), []).append(node)
+        spk_groups.setdefault((node.date, bulletin), []).append(node)
 
-    for (ev_date, bulletin, ctx), items in spk_groups.items():
+    for (ev_date, bulletin), items in spk_groups.items():
         if len(items) == 1:
             one = items[0]
             refs = (one.ref_id,) if one.ref_id else ()
@@ -861,14 +861,16 @@ def compact_chain_nodes(nodes: tuple[ChainNode, ...]) -> tuple[ChainNode, ...]:
             if item.ref_id and item.ref_id not in ref_ids:
                 ref_ids.append(item.ref_id)
 
-        # Prefer non-table prose snippet, otherwise keep the cleanest/longest snippet.
+        # Prefer direct fund mentions over PYŞ-only boilerplate, and prose over flattened tables.
         best_snippet_node = max(
             items,
             key=lambda n: (
+                1 if (n.scope_label is None and "yer alıyor" in (n.portfolio_context or "")) else 0,
                 0 if (n.snippet and "[PDF tablosu" in n.snippet) else 1,
                 len(n.snippet or ""),
             ),
         )
+        ctx = best_snippet_node.portfolio_context
         result.append(
             ChainNode(
                 node_type="spk_matched",

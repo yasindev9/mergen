@@ -13,12 +13,6 @@ from rich.panel import Panel
 from rich.table import Table
 
 from mergen import __version__
-from mergen.cli.render_analyze import render_json, render_markdown, render_rich
-from mergen.cli.render_compare import (
-    render_compare_json,
-    render_compare_markdown,
-    render_compare_rich,
-)
 from mergen.cli.shell import run_interactive_shell, should_enter_shell
 from mergen.config import WorkspacePaths, resolve_workspace_path
 from mergen.domain.errors import EngineError
@@ -29,31 +23,6 @@ from mergen.i18n import (
     set_language,
     t,
 )
-from mergen.mcp_server import run_mcp_server
-from mergen.pipeline import (
-    add_manual_alias,
-    build_demo_workspace,
-    clear_fund,
-    clear_workspace,
-    decide_review,
-    get_fund_smart_since,
-    get_market_snapshot,
-    import_file_drop,
-    inspect_fund_readiness,
-    list_aliases,
-    list_funds,
-    list_reviews,
-    parse_since_arg,
-    run_analyze,
-    run_compare,
-    run_parse,
-    run_sync,
-    run_sync_all_existing,
-    scan_review_candidates,
-    unmerge_alias,
-    validate_fund_code,
-)
-from mergen.storage import init_database
 
 app = typer.Typer(
     name="mergen",
@@ -197,6 +166,8 @@ def init_command(
     try:
         paths = _activate_workspace_language(workspace)
         created_config = paths.ensure_layout(write_default_config=True)
+        from mergen.storage import init_database
+
         created_db, applied = init_database(paths.db_path)
     except EngineError as exc:
         err_prefix = t("common.error_prefix", code=exc.code)
@@ -250,6 +221,14 @@ def sync_command(
     """Etkin adaptörlerden ham veriyi `raw_records` katmanına indirir."""
     try:
         paths = _activate_workspace_language(workspace)
+        with console.status("[cyan]Adaptörler hazırlanıyor...[/cyan]"):
+            from mergen.pipeline.sync_service import (
+                get_fund_smart_since,
+                parse_since_arg,
+                run_sync,
+                run_sync_all_existing,
+            )
+
         parsed_since = parse_since_arg(since) if since else None
         parsed_until = date.fromisoformat(until) if until else None
 
@@ -437,6 +416,8 @@ def parse_command(
     try:
         paths = _activate_workspace_language(workspace)
         with console.status(f"[cyan]{t('parse.spinner')}[/cyan]"):
+            from mergen.pipeline.parse_service import run_parse
+
             summary = run_parse(paths, adapter_ids=adapter, reparse=reparse)
     except EngineError as exc:
         err_prefix = t("common.error_prefix", code=exc.code)
@@ -489,7 +470,15 @@ def market_command(
     """Son iş gününe ait BIST endeksleri ve TCMB AOFM günlük değişimini gösterir."""
     try:
         paths = _activate_workspace_language(workspace)
-        snap = get_market_snapshot(paths, sync_first=sync_first)
+        spin_msg = (
+            "Piyasa ve altın/döviz serileri güncelleniyor..."
+            if sync_first
+            else "Piyasa özeti hazırlanıyor..."
+        )
+        with console.status(f"[cyan]{spin_msg}[/cyan]"):
+            from mergen.pipeline.market_service import get_market_snapshot
+
+            snap = get_market_snapshot(paths, sync_first=sync_first)
     except (EngineError, ValueError) as exc:
         code = exc.code if isinstance(exc, EngineError) else "config_error"
         msg = exc.message if isinstance(exc, EngineError) else str(exc)
@@ -546,7 +535,10 @@ def funds_command(
     """Veritabanında hazır bulunan fonları ve kapsamlarını listeler."""
     try:
         paths = _activate_workspace_language(workspace)
-        funds = list_funds(paths)
+        with console.status("[cyan]Kayıtlı fonlar okunuyor...[/cyan]"):
+            from mergen.pipeline.workspace_service import list_funds
+
+            funds = list_funds(paths)
     except EngineError as exc:
         err_prefix = t("common.error_prefix", code=exc.code)
         console.print(f"[red]{err_prefix}[/red] {exc.message}")
@@ -631,7 +623,10 @@ def clear_command(
             console.print(f"[dim]{t('clear.cancelled')}[/dim]")
             return
         try:
-            fund_sum = clear_fund(paths, target_code)
+            with console.status(f"[cyan]{target_code} fonu temizleniyor...[/cyan]"):
+                from mergen.pipeline.workspace_service import clear_fund
+
+                fund_sum = clear_fund(paths, target_code)
         except EngineError as exc:
             err_prefix = t("common.error_prefix", code=exc.code)
             console.print(f"[red]{err_prefix}[/red] {exc.message}")
@@ -658,7 +653,10 @@ def clear_command(
         return
 
     try:
-        summary = clear_workspace(paths, parse_only=parse_only)
+        with console.status("[cyan]Veritabanı temizleniyor...[/cyan]"):
+            from mergen.pipeline.workspace_service import clear_workspace
+
+            summary = clear_workspace(paths, parse_only=parse_only)
     except EngineError as exc:
         err_prefix = t("common.error_prefix", code=exc.code)
         console.print(f"[red]{err_prefix}[/red] {exc.message}")
@@ -788,6 +786,10 @@ def analyze_command(
 
     can_prompt = chosen_fmt == "rich" and not no_prompt and should_enter_shell()
     if can_prompt and paths.db_path.exists():
+        from mergen.pipeline.analyze_service import inspect_fund_readiness
+        from mergen.pipeline.parse_service import run_parse
+        from mergen.pipeline.sync_service import run_sync, validate_fund_code
+
         readiness = inspect_fund_readiness(paths, query)
         if not readiness.has_processed_data:
             if readiness.pending_raw_count > 0:
@@ -849,6 +851,9 @@ def analyze_command(
     try:
         if chosen_fmt == "rich":
             with console.status(f"[cyan]{t('analyze.spinner')}[/cyan]"):
+                from mergen.cli.render_analyze import render_markdown, render_rich
+                from mergen.pipeline.analyze_service import run_analyze
+
                 report = run_analyze(
                     paths,
                     query,
@@ -859,6 +864,9 @@ def analyze_command(
                     save_metrics=not no_save,
                 )
         else:
+            from mergen.cli.render_analyze import render_json, render_markdown, render_rich
+            from mergen.pipeline.analyze_service import run_analyze
+
             report = run_analyze(
                 paths,
                 query,
@@ -927,10 +935,14 @@ def review_list_command(
         raise typer.Exit(code=1)
     try:
         paths = _activate_workspace_language(workspace)
+        with console.status("[cyan]İnceleme kuyruğu yükleniyor...[/cyan]"):
+            from mergen.pipeline.review_service import list_reviews, scan_review_candidates
+
+            if scan:
+                added = scan_review_candidates(paths)
+            items = list_reviews(paths, status=chosen)  # type: ignore[arg-type]
         if scan:
-            added = scan_review_candidates(paths)
             console.print(f"[dim]Tarama tamamlandı: {added} yeni aday eklendi.[/dim]")
-        items = list_reviews(paths, status=chosen)  # type: ignore[arg-type]
     except EngineError as exc:
         console.print(f"[red]{t('common.error_prefix', code=exc.code)}[/red] {exc.message}")
         raise typer.Exit(code=1) from exc
@@ -970,6 +982,8 @@ def review_approve_command(
     """Belirsiz eşleşmeyi geri alınabilir `manual_review` alias ile onaylar."""
     try:
         paths = _activate_workspace_language(workspace)
+        from mergen.pipeline.review_service import decide_review
+
         item = decide_review(paths, review_id, decision="approved", note=note)
     except EngineError as exc:
         console.print(f"[red]{t('common.error_prefix', code=exc.code)}[/red] {exc.message}")
@@ -989,6 +1003,8 @@ def review_reject_command(
     """Belirsiz eşleşmeyi reddeder (kayıt silinmez)."""
     try:
         paths = _activate_workspace_language(workspace)
+        from mergen.pipeline.review_service import decide_review
+
         item = decide_review(paths, review_id, decision="rejected", note=note)
     except EngineError as exc:
         console.print(f"[red]{t('common.error_prefix', code=exc.code)}[/red] {exc.message}")
@@ -1010,6 +1026,8 @@ def review_unmerge_command(
     """Birleştirilmiş bir alias kaydını veri kaybı olmadan pasifleştirir."""
     try:
         paths = _activate_workspace_language(workspace)
+        from mergen.pipeline.review_service import unmerge_alias
+
         alias = unmerge_alias(paths, alias_or_review_id, note=note)
     except EngineError as exc:
         console.print(f"[red]{t('common.error_prefix', code=exc.code)}[/red] {exc.message}")
@@ -1035,6 +1053,8 @@ def review_alias_command(
     """Manuel `ISIN → ticker` düzeltmesi ekler ve birincil kodu günceller."""
     try:
         paths = _activate_workspace_language(workspace)
+        from mergen.pipeline.review_service import add_manual_alias
+
         alias = add_manual_alias(paths, isin_or_code, ticker, canonical_name=name)
     except EngineError as exc:
         console.print(f"[red]{t('common.error_prefix', code=exc.code)}[/red] {exc.message}")
@@ -1057,6 +1077,8 @@ def review_aliases_command(
     """Etkin (veya tüm) varlık alias kayıtlarını listeler."""
     try:
         paths = _activate_workspace_language(workspace)
+        from mergen.pipeline.review_service import list_aliases
+
         items = list_aliases(paths, query=query, include_inactive=show_all)
     except EngineError as exc:
         console.print(f"[red]{t('common.error_prefix', code=exc.code)}[/red] {exc.message}")
@@ -1123,15 +1145,23 @@ def compare_command(
         raise typer.Exit(code=1)
 
     try:
-        report = run_compare(
-            paths,
-            fund_left,
-            fund_right,
-            window=window,
-            date_from=date_from,
-            date_to=date_to,
-            as_of=as_of,
-        )
+        with console.status("[cyan]Fonlar karşılaştırılıyor...[/cyan]"):
+            from mergen.cli.render_compare import (
+                render_compare_json,
+                render_compare_markdown,
+                render_compare_rich,
+            )
+            from mergen.pipeline.compare_service import run_compare
+
+            report = run_compare(
+                paths,
+                fund_left,
+                fund_right,
+                window=window,
+                date_from=date_from,
+                date_to=date_to,
+                as_of=as_of,
+            )
     except (EngineError, ValueError) as exc:
         code = exc.code if isinstance(exc, EngineError) else "config_error"
         msg = exc.message if isinstance(exc, EngineError) else str(exc)
@@ -1199,13 +1229,16 @@ def import_command(
         paths = _activate_workspace_language(workspace)
         since_d = date.fromisoformat(date_from) if date_from else None
         until_d = date.fromisoformat(date_to) if date_to else None
-        summary = import_file_drop(
-            paths,
-            adapter_id,
-            slot=chosen_slot,  # type: ignore[arg-type]
-            since=since_d,
-            until=until_d,
-        )
+        with console.status("[cyan]Dosyalar içeri alınıyor...[/cyan]"):
+            from mergen.pipeline.file_drop_service import import_file_drop
+
+            summary = import_file_drop(
+                paths,
+                adapter_id,
+                slot=chosen_slot,  # type: ignore[arg-type]
+                since=since_d,
+                until=until_d,
+            )
     except (EngineError, ValueError) as exc:
         code = exc.code if isinstance(exc, EngineError) else "config_error"
         msg = exc.message if isinstance(exc, EngineError) else str(exc)
@@ -1270,6 +1303,8 @@ def mcp_command(
     """Yerel stdio MCP sunucusunu başlatır (varsayılan: salt okunur mode=ro)."""
     try:
         paths = _activate_workspace_language(workspace)
+        from mergen.mcp_server import run_mcp_server
+
         run_mcp_server(paths, allow_write=allow_write)
     except EngineError as exc:
         console.print(f"[red]{t('common.error_prefix', code=exc.code)}[/red] {exc.message}")
@@ -1298,7 +1333,10 @@ def demo_command(
     try:
         base_paths = _activate_workspace_language(workspace)
         target = out if out is not None else (base_paths.root / "demo")
-        summary = build_demo_workspace(target, force=force)
+        with console.status("[cyan]Sentetik demo çalışma alanı kuruluyor...[/cyan]"):
+            from mergen.pipeline.demo_service import build_demo_workspace
+
+            summary = build_demo_workspace(target, force=force)
     except EngineError as exc:
         console.print(f"[red]{t('common.error_prefix', code=exc.code)}[/red] {exc.message}")
         raise typer.Exit(code=1) from exc

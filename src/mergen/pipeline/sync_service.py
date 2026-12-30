@@ -124,7 +124,8 @@ def _collect_target_companies_from_raw(
         except Exception:  # noqa: BLE001
             continue
         for h in holdings:
-            if not h.is_equity:
+            # KAP ÖDA only tracks Turkish BIST issuers; skip foreign ISINs & non-equities.
+            if not h.is_equity or not h.isin.startswith("TR"):
                 continue
             bucket = candidates_by_isin.setdefault(h.isin, [])
             if h.ticker and h.ticker not in bucket:

@@ -19,13 +19,23 @@ from mergen.pipeline.analyze_service import AnalyzeReport, report_to_dict
 _SPARK_CHARS = "▁▂▃▄▅▆▇█"
 _ALLOC_LABELS: dict[str, str] = {
     "hs": "Hisse (Pay)",
+    "yhs": "Yabancı Hisse",
+    "km": "Kıymetli Maden (Altın)",
+    "kmkks": "Kıymetli Maden Kira Sert.",
+    "kmbyf": "Kıymetli Maden BYF",
+    "yyf": "Yatırım Fonu",
+    "vmtl": "Vadeli Mevduat (TL)",
     "khtl": "Katılma Hesabı (TL)",
+    "khd": "Katılma Hesabı (Döviz)",
+    "gsykb": "GSYF Katılma Payı",
+    "gykb": "GYF Katılma Payı",
     "osks": "Özel Sektör Kira Sert.",
     "kks": "Kamu Kira Sertifikası",
     "tpp": "Takasbank Para Piyasası",
     "tr": "Ters Repo",
     "vm": "Vadeli Mevduat",
     "fb": "Finansman Bonosu",
+    "d": "Diğer",
 }
 _SOURCE_LABELS: dict[str, str] = {
     "tr_tefas": "TEFAS",
@@ -39,6 +49,10 @@ _INDEX_LABELS: dict[str, str] = {
     "TP.MK.F.BILESIK": "BIST 100 Fiyat",
     "TP.MK.F.BILESIK.TUM": "BIST Tüm-100",
     "TP.MK.G.BILESIK.TUM": "BIST Tüm-100 Getiri",
+    "TP.ALTINPIYASA.KAP02": "BİST Altın (TL/kg)",
+    "TP.ALTINPIYASA.KAP03": "BİST Altın (USD/ons)",
+    "TP.DK.USD.A.YTL": "TCMB USD/TRY",
+    "TP.DK.EUR.A.YTL": "TCMB EUR/TRY",
 }
 
 
@@ -211,6 +225,8 @@ def render_rich(
         label = _friendly_source(h.adapter_id)
         if h.last_error_code == "unresolved_isin":
             health_parts.append(f"[yellow]{escape(label)} (eksik var)[/yellow]")
+        elif h.health_status == "rejected":
+            health_parts.append(f"[red]{escape(label)} ✗[/red]")
         elif h.health_status == "ok":
             health_parts.append(f"[green]{escape(label)} ✓[/green]")
         else:

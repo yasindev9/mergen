@@ -18,7 +18,6 @@ from mergen import __version__
 from mergen.config import WorkspacePaths
 from mergen.config.settings import WORKSPACE_ENV_VAR
 from mergen.i18n import t
-from mergen.pipeline import list_funds
 
 _EXIT_COMMANDS = frozenset({"exit", "quit", "q"})
 _CLS_COMMANDS = frozenset({"cls", "screen"})
@@ -44,6 +43,8 @@ def _print_banner(console: Console, paths: WorkspacePaths) -> None:
     funds_label = "-"
     if paths.db_path.exists():
         try:
+            from mergen.pipeline.workspace_service import list_funds
+
             funds = list_funds(paths)
             funds_label = ", ".join(f.code for f in funds) if funds else t("shell.no_funds")
         except Exception:

@@ -193,7 +193,7 @@ def register_write_tools(server: MCPServer[Any], paths: WorkspacePaths) -> None:
             summary = import_file_drop(
                 paths,
                 adapter_id,
-                slot=chosen_slot,  # type: ignore[arg-type]
+                slot=chosen_slot,
                 since=since_d,
                 until=until_d,
             )
