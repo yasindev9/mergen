@@ -126,7 +126,10 @@ def _is_non_equity_instrument(section: str, code: str) -> bool:
     if code.startswith(_NON_EQUITY_ISIN_PREFIXES):
         return True
     # Darphane gold certificate (`ALTIN.S1`) or synthetic non-ISIN codes are not equities.
-    if code.startswith("ALTIN") or "." in code or not _is_valid_isin(code):
+    if code.startswith("ALTIN") or "." in code or not _ISIN_RE.fullmatch(code):
+        return True
+    # Strict ISO 6166 check digit for foreign equities; keep OCR-tolerant `TR` ISINs visible.
+    if not code.startswith("TR") and not _is_valid_isin(code):
         return True
     return False
 

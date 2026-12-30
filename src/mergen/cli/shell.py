@@ -38,6 +38,17 @@ def split_shell_args(line: str) -> list[str]:
     return tokens
 
 
+def clear_terminal_scrollback(console: Console) -> None:
+    """Clear both visible viewport and terminal scrollback history (Windows & POSIX)."""
+    if sys.stdout.isatty():
+        if os.name == "nt":
+            os.system("cls")
+        sys.stdout.write("\x1b[3J\x1b[2J\x1b[H")
+        sys.stdout.flush()
+    else:
+        console.clear()
+
+
 def _print_banner(console: Console, paths: WorkspacePaths) -> None:
     db_info = str(paths.db_path) if paths.db_path.exists() else t("shell.no_db")
     funds_label = "-"
@@ -111,7 +122,7 @@ def run_interactive_shell(
                 console.print(f"[dim]{t('shell.bye')}[/dim]")
                 break
             if cmd in _CLS_COMMANDS:
-                console.clear()
+                clear_terminal_scrollback(console)
                 _print_banner(console, paths)
                 continue
             if cmd == "shell":

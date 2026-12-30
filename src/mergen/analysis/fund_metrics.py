@@ -35,6 +35,14 @@ class FundProfile:
 
 
 @dataclass(frozen=True)
+class MonthlyReturn:
+    """Single calendar-month percentage return derived from daily NAV observations."""
+
+    month: str  # YYYY-MM
+    return_pct: float
+
+
+@dataclass(frozen=True)
 class PeriodMetricSummary:
     """Period delta and monthly averages for a single TEFAS fund series."""
 
@@ -44,6 +52,12 @@ class PeriodMetricSummary:
     monthly_avg_pct: float | None
     monthly_avg_abs: float | None
     sparkline_values: tuple[float, ...] = ()
+    peak_value: float | None = None
+    peak_date: str | None = None
+    trough_value: float | None = None
+    trough_date: str | None = None
+    max_drawdown_pct: float | None = None
+    monthly_returns: tuple[MonthlyReturn, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -186,8 +200,57 @@ def _downsample(values: list[float], max_points: int = 14) -> tuple[float, ...]:
     return tuple(values[int(round(i))] for i in indices)
 
 
+def _compute_drawdown_and_monthly(
+    ordered: list[TimePoint],
+) -> tuple[
+    float | None,
+    str | None,
+    float | None,
+    str | None,
+    float | None,
+    tuple[MonthlyReturn, ...],
+]:
+    positives = [p for p in ordered if p.value > 0]
+    if not positives:
+        return None, None, None, None, None, ()
+    peak_pt = max(positives, key=lambda p: p.value)
+    trough_pt = min(positives, key=lambda p: p.value)
+
+    running_peak = positives[0].value
+    max_dd = 0.0
+    for pt in positives:
+        if pt.value > running_peak:
+            running_peak = pt.value
+        dd = ((pt.value - running_peak) / running_peak) * 100.0
+        if dd < max_dd:
+            max_dd = dd
+
+    # Month-over-month returns using each month's closing positive NAV against prior close.
+    month_last: dict[str, float] = {}
+    for pt in positives:
+        month_last[pt.effective_date[:7]] = pt.value
+    months_sorted = sorted(month_last.keys())
+    monthly: list[MonthlyReturn] = []
+    prev_close = positives[0].value
+    for idx, m_key in enumerate(months_sorted):
+        close = month_last[m_key]
+        base = prev_close if idx > 0 else positives[0].value
+        if base > 0:
+            monthly.append(MonthlyReturn(month=m_key, return_pct=((close / base) - 1.0) * 100.0))
+        prev_close = close
+
+    return (
+        peak_pt.value,
+        peak_pt.effective_date,
+        trough_pt.value,
+        trough_pt.effective_date,
+        max_dd,
+        tuple(monthly),
+    )
+
+
 def summarize_series(points: list[TimePoint], *, months_span: float) -> PeriodMetricSummary:
-    """Compute start/end, total % change, monthly averages, and sparkline samples."""
+    """Compute start/end, total % change, monthly averages, drawdown, and sparkline samples."""
     ordered = _clean_sorted(points)
     if not ordered:
         return PeriodMetricSummary(None, None, None, None, None, ())
@@ -196,6 +259,9 @@ def summarize_series(points: list[TimePoint], *, months_span: float) -> PeriodMe
     pct = ((end_val - start_val) / start_val * 100.0) if start_val > 0 else None
     monthly_avg_pct = (pct / months_span) if (pct is not None and months_span >= 0.2) else None
     monthly_avg_abs = ((end_val - start_val) / months_span) if months_span >= 0.2 else None
+    peak_v, peak_d, trough_v, trough_d, max_dd, monthly_rets = _compute_drawdown_and_monthly(
+        ordered
+    )
     return PeriodMetricSummary(
         start_value=start_val,
         end_value=end_val,
@@ -203,6 +269,12 @@ def summarize_series(points: list[TimePoint], *, months_span: float) -> PeriodMe
         monthly_avg_pct=monthly_avg_pct,
         monthly_avg_abs=monthly_avg_abs,
         sparkline_values=_downsample([p.value for p in ordered]),
+        peak_value=peak_v,
+        peak_date=peak_d,
+        trough_value=trough_v,
+        trough_date=trough_d,
+        max_drawdown_pct=max_dd,
+        monthly_returns=monthly_rets,
     )
 
 

@@ -170,7 +170,7 @@ def test_cli_sync_displays_unresolved_warning(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from mergen.cli import app as cli_mod
+    from mergen.pipeline import sync_service as sync_mod
     from mergen.pipeline.sync_service import AdapterSyncResult, SyncSummary
 
     paths = WorkspacePaths(tmp_path / "ws")
@@ -197,7 +197,7 @@ def test_cli_sync_displays_unresolved_warning(
             )
         ],
     )
-    monkeypatch.setattr(cli_mod, "run_sync", lambda *a, **kw: fake_summary)
+    monkeypatch.setattr(sync_mod, "run_sync", lambda *a, **kw: fake_summary)
 
     runner = CliRunner()
     res = runner.invoke(app, ["sync", "2026/11", "--workspace", str(paths.root)])

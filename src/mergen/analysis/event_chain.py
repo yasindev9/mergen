@@ -73,7 +73,116 @@ _SANCTION_KEYWORDS = (
     "ISLEM YASAG",
     "LISANS",
     "IDARI PARA CEZA",
+    "GECICI DURDUR",
+    "YETKI BELGESININ IPTAL",
+    "FAALIYET IZINLERI",
 )
+_ROUTINE_SPK_MARKERS = (
+    "FONLARIN DONUSUM",
+    "FONUN DONUSUM",
+    "FONLARIN BIRLESME",
+    "FONUN BIRLESME",
+    "KATILMA PAYLARININ IHRAC",
+    "FON KURULUSU",
+    "FON DEVIR DEGISIKLIK",
+    "BORCLANMA ARACI IHRAC",
+    "TASFIYE EDILMELERINE IZIN VERILMESI",
+    "DÖNÜŞÜM SONRASI FONUN",
+    "DONUSUM SONRASI FONUN",
+    "DEVIR SONRASI FONUN",
+    "SERMAYE ARTIRIMLAR",
+)
+_CRITICAL_EVENT_KEYWORDS = (
+    "TEDRICI TASFIYE",
+    "TASFIYE USUL",
+    "TASFIYE KAPSAM",
+    "TASFIYESINE KARAR",
+    "TASFIYESINE BASLA",
+    "OY HAK",
+    "ZORUNLU PAY ALIM",
+    "YETERLI BAKIYENIN OLUSMAMASI",
+    "ODEME YAPILAMAMIS",
+    "TEMERRUT",
+    "FAALIYETLERININ",
+    "GECICI OLARAK DURDURULMA",
+    "IPC",
+)
+
+
+def classify_spk_badge(title: str, snippet: str) -> str:
+    """Return a concise plain-Turkish event tag for investor-friendly display."""
+    norm = normalize_tr_text(f"{title} {snippet}")
+    if "SUC DUYUR" in norm:
+        return "SUÇ DUYURUSU"
+    if "GECICI OLARAK DURDURULMA" in norm or "GECICI DURDUR" in norm:
+        return "FAAL. DURDURMA"
+    if "YETKI BELGE" in norm and "IPTAL" in norm:
+        return "YETKİ İPTALİ"
+    if "LISANS" in norm and "IPTAL" in norm:
+        return "LİSANS İPTALİ"
+    if "TEDRICI TASFIYE" in norm or "TASFIYE USUL" in norm or "TASFIYE KAPSAM" in norm or (
+        "TASFIYESINE" in norm and "IZIN VERILMESI" not in norm
+    ):
+        return "TASFİYE"
+    if "YETERLI BAKIYENIN OLUSMAMASI" in norm or "ODENEMED" in norm or "TEMERRUT" in norm:
+        return "ÖDEME AKSAMASI"
+    if "IDARI PARA CEZA" in norm or "IPC" in norm:
+        return "İPC"
+    if "ISLEM YASAG" in norm or "YAPTIRIM" in norm or "TEDBIR" in norm:
+        return "TEDBİR"
+    if "OY HAK" in norm or "ZORUNLU PAY ALIM" in norm:
+        return "PAY ALIM / OY"
+    if "FON DEVIR" in norm or "DONUSUM" in norm:
+        return "DÖNÜŞÜM"
+    if "BORCLANMA ARACI" in norm:
+        return "BORÇLANMA"
+    if "BIRLESME" in norm:
+        return "BİRLEŞME"
+    if "PAY IHRAC" in norm:
+        return "PAY İHRACI"
+    if "TASFIYE EDILMELERINE IZIN" in norm:
+        return "FON TASFİYE İZNİ"
+    return "KARAR"
+
+
+def is_critical_chain_node(node: ChainNode, *, is_fund_chain: bool = False) -> bool:
+    """Distinguish investor-critical events from routine fund conversions/debt ceilings."""
+    if node.node_type == "kap_oda":
+        norm_oda = normalize_tr_text(node.title)
+        return any(
+            kw in norm_oda
+            for kw in (
+                "YETKI BELGESININ IPTAL",
+                "FAALIYET IZINLERI",
+                "TEDRICI TASFIYE",
+                "YETERLI BAKIYENIN OLUSMAMASI",
+                "ODEME YAPILAMAMIS",
+                "IDARI PARA CEZA",
+                "OLAGAN DISI FIYAT",
+                "DAVA",
+                "TEMERRUT",
+            )
+        )
+    if node.node_type != "spk_matched":
+        return False
+    # Direct mention of the analyzed fund itself is always investor-relevant.
+    if (
+        is_fund_chain
+        and node.scope_label is None
+        and "yer alıyor" in (node.portfolio_context or "")
+    ):
+        return True
+    norm_title = normalize_tr_text(node.title)
+    norm_all = normalize_tr_text(f"{node.title} {node.snippet or ''}")
+    if any(kw in norm_all for kw in _SANCTION_KEYWORDS):
+        return True
+    if any(kw in norm_all for kw in _CRITICAL_EVENT_KEYWORDS):
+        return True
+    if any(rk in norm_title for rk in _ROUTINE_SPK_MARKERS):
+        return False
+    if any(rk in norm_all for rk in _ROUTINE_SPK_MARKERS):
+        return False
+    return True
 _LEGAL_SUFFIX_TOKENS = frozenset(
     {
         "A",

@@ -184,6 +184,18 @@ def inspect_fund_readiness(paths: WorkspacePaths, query: str) -> FundReadiness:
 
 
 @dataclass(frozen=True)
+class HoldingSnapshotItem:
+    """Single holding position inside the fund's latest PDR snapshot."""
+
+    entity_id: str
+    ticker: str
+    name: str
+    isin: str | None
+    weight_pct: float
+    is_non_equity: bool = False
+
+
+@dataclass(frozen=True)
 class AnalyzeReport:
     """Complete read-only bundle consumed by Rich, Markdown, and JSON renderers."""
 
@@ -204,6 +216,8 @@ class AnalyzeReport:
     stats: StatsSignalsReport | None = None
     graph: GraphSignalsReport | None = None
     ml_anomaly: MlAnomalyReport | None = None
+    top_holdings: tuple[HoldingSnapshotItem, ...] = ()
+    latest_pdr_date: str | None = None
 
 
 def _load_analysis_config(config_path: Path) -> dict[str, float]:
@@ -941,6 +955,26 @@ def run_analyze(
             if snapshots
             else {}
         )
+        latest_pdr_date = snapshots[-1].snapshot_date if snapshots else None
+        top_holdings: tuple[HoldingSnapshotItem, ...] = ()
+        if snapshots:
+            ordered_pos = sorted(
+                snapshots[-1].holdings.values(),
+                key=lambda p: (-p.weight_pct, p.ticker),
+            )
+            top_holdings = tuple(
+                HoldingSnapshotItem(
+                    entity_id=p.entity_id,
+                    ticker=p.ticker,
+                    name=p.name,
+                    isin=p.isin,
+                    weight_pct=p.weight_pct,
+                    is_non_equity=(
+                        p.entity_id not in company_meta
+                    ),
+                )
+                for p in ordered_pos
+            )
 
         # Load KAP ODA disclosures and SPK bulletin items with provenance
         oda_rows = ro.execute(
@@ -1175,6 +1209,8 @@ def run_analyze(
         stats=stats_report,
         graph=graph_report,
         ml_anomaly=ml_report,
+        top_holdings=top_holdings,
+        latest_pdr_date=latest_pdr_date,
     )
     if save_metrics:
         saved = _persist_derived_metrics(paths, report)
@@ -1245,16 +1281,16 @@ def _build_highlights(
     )
     if metrics.nav.pct_change is not None:
         if primary_bm is not None and primary_bm.index_return_pct is not None:
-            diff_word = "daha yüksek" if (primary_bm.spread_pts or 0) >= 0 else "daha düşük"
-            corr_txt = (
-                f" (ertesi gün uyumu {primary_bm.corr_lag1:.3f})"
-                if primary_bm.corr_lag1 is not None
-                else ""
-            )
+            diff_word = "üstünde" if (primary_bm.spread_pts or 0) >= 0 else "altında"
+            beta_txt = ""
+            if primary_bm.rolling_beta is not None:
+                beta_txt = (
+                    f"; piyasa %1 oynarken fon ort. ~%{abs(primary_bm.rolling_beta):.2f} oynadı"
+                )
             bullets.append(
                 f"Birim pay fiyatı %{metrics.nav.pct_change:+.2f} değişti; "
                 f"BIST 100 Getiri (%{primary_bm.index_return_pct:+.2f}) karşısında "
-                f"{abs(primary_bm.spread_pts or 0):.2f} puan {diff_word} kaldı{corr_txt}."
+                f"{abs(primary_bm.spread_pts or 0):.2f} puan {diff_word}{beta_txt}."
             )
         elif asset_ref_bm is not None and asset_ref_bm.index_return_pct is not None:
             ref_name = (
@@ -1263,7 +1299,7 @@ def _build_highlights(
                 else "TCMB USD/TRY"
             )
             corr_txt = (
-                f" · ertesi gün uyumu {asset_ref_bm.corr_lag1:.3f}"
+                f" · birlikte hareket {asset_ref_bm.corr_lag1:.2f}"
                 if asset_ref_bm.corr_lag1 is not None
                 else ""
             )
@@ -1275,16 +1311,26 @@ def _build_highlights(
             extra = ""
             if metrics.profile.profile_key == "money_market" and policy_rate_ref is not None:
                 r_date, r_val = policy_rate_ref
-                extra = (
-                    f" (hisse endeksi uygulanmaz · referans TCMB AOFM {r_date}: %{r_val:.2f}/yıl)"
-                )
+                extra = f" (referans TCMB AOFM {r_date}: %{r_val:.2f}/yıl)"
             elif metrics.profile.profile_key == "foreign_equity":
-                extra = " (yurt dışı hisse endeksi EVDS3'te yok; USD/TRY için `market --sync`)"
+                extra = " (USD/TRY kıyası için: market --sync)"
             elif metrics.profile.profile_key == "precious_metals":
-                extra = " (BİST Altın verisi için `market --sync`)"
+                extra = " (altın kıyası için: market --sync)"
             bullets.append(
                 f"Birim pay fiyatı dönemde %{metrics.nav.pct_change:+.2f} değişti{extra}."
             )
+
+    # 1b) Peak-to-trough drawdown (plain investor risk context)
+    if (
+        metrics.nav.peak_value is not None
+        and metrics.nav.peak_date is not None
+        and metrics.nav.max_drawdown_pct is not None
+        and metrics.nav.max_drawdown_pct <= -1.0
+    ):
+        bullets.append(
+            f"Dönem zirvesi {metrics.nav.peak_value:,.4f} TL ({metrics.nav.peak_date}); "
+            f"zirveden görülen en sert düşüş %{metrics.nav.max_drawdown_pct:.2f}."
+        )
 
     # 2) Fund size vs net cash flow
     if metrics.aum.pct_change is not None and metrics.net_flow.status == "ok":
@@ -1302,18 +1348,17 @@ def _build_highlights(
     # 3) Portfolio stability & concentration
     if overall_diff is not None and monthly_diffs:
         turns = [d.turnover_pct for d in monthly_diffs]
-        label = (
-            "dağınık"
-            if overall_diff.hhi_curr < 0.10
-            else ("orta" if overall_diff.hhi_curr < 0.20 else "yoğun")
-        )
         pos_label = (
-            "kıymet" if metrics.profile.profile_key == "money_market" else "hisse"
+            "kıymet"
+            if metrics.profile.profile_key in ("money_market", "precious_metals")
+            else "hisse"
+        )
+        top5_label = "dağınık" if overall_diff.hhi_curr < 0.10 else (
+            "orta yoğun" if overall_diff.hhi_curr < 0.20 else "yoğun"
         )
         bullets.append(
             f"En büyük 5 {pos_label} portföyün %{overall_diff.top5_weight_pct:.1f} oranını "
-            f"oluşturuyor (yoğunlaşma {overall_diff.hhi_curr:.3f} · {label}; "
-            f"aylık değişim %{min(turns):.1f}–%{max(turns):.1f})."
+            f"oluşturuyor ({top5_label}; aylık değişim %{min(turns):.1f}–%{max(turns):.1f})."
         )
 
     # 4) Notable exit -> SPK sanction sequence (equity funds only; factual calendar dates)

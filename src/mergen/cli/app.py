@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from datetime import date
 from pathlib import Path
 from typing import Annotated
@@ -13,7 +14,11 @@ from rich.panel import Panel
 from rich.table import Table
 
 from mergen import __version__
-from mergen.cli.shell import run_interactive_shell, should_enter_shell
+from mergen.cli.shell import (
+    clear_terminal_scrollback,
+    run_interactive_shell,
+    should_enter_shell,
+)
 from mergen.config import WorkspacePaths, resolve_workspace_path
 from mergen.domain.errors import EngineError
 from mergen.i18n import (
@@ -139,8 +144,8 @@ def shell_command(
 
 @app.command("cls")
 def cls_command() -> None:
-    """Terminal ekranını temizler (`clear` veritabanını temizler)."""
-    console.clear()
+    """Terminal ekranını ve geçmişini temizler (`clear` veritabanını temizler)."""
+    clear_terminal_scrollback(console)
 
 
 @app.command("help")
@@ -1295,12 +1300,39 @@ def mcp_command(
             ),
         ),
     ] = False,
+    force_stdio: Annotated[
+        bool,
+        typer.Option(
+            "--force-stdio",
+            help="Etkileşimli terminal kontrolünü atlayıp doğrudan JSON-RPC modunu açar.",
+        ),
+    ] = False,
     workspace: Annotated[
         Path | None,
         typer.Option("--workspace", help="Özel çalışma alanı klasörü yolu."),
     ] = None,
 ) -> None:
     """Yerel stdio MCP sunucusunu başlatır (varsayılan: salt okunur mode=ro)."""
+    if sys.stdin.isatty() and sys.stdout.isatty() and not force_stdio:
+        args_list = '["mcp", "--allow-write"]' if allow_write else '["mcp"]'
+        exe_path = escape(str(Path(sys.argv[0]).resolve()))
+        console.print(
+            Panel.fit(
+                "[bold cyan]mergen mcp[/bold cyan] insanlar için değil, "
+                "yapay zekâ istemcileri (Antigravity, Claude Desktop, Cursor vb.) "
+                "için arka plan veri kablosudur.\n"
+                "Doğrudan terminalde çalıştırıldığında makine mesajı (JSON-RPC) beklediği "
+                "için sessiz kalır.\n\n"
+                "[bold]İstemci ayarına eklenecek örnek (mcp_config.json):[/bold]\n"
+                f'  "mergen": {{"command": "{exe_path}", "args": {args_list}}}\n\n'
+                "[dim]→ Salt okunur varsayılan önerilir; sohbetten sync/parse için "
+                "'--allow-write' ekleyin.\n"
+                "→ Gerçek stdio akışını zorlamak için: mergen mcp --force-stdio[/dim]",
+                title="MCP Bilgi",
+                border_style="cyan",
+            )
+        )
+        return
     try:
         paths = _activate_workspace_language(workspace)
         from mergen.mcp_server import run_mcp_server
