@@ -166,6 +166,7 @@ class EntityRepository(_BaseRepository):
 
     SOURCE_QUALITY_OCR = 10
     SOURCE_QUALITY_DIGITAL = 20
+    SOURCE_QUALITY_OFFICIAL = 25
 
     def _existing_source_quality(self, created_from_raw_id: str | None) -> int:
         if not created_from_raw_id:
@@ -177,6 +178,8 @@ class EntityRepository(_BaseRepository):
         ).fetchone()
         if raw_row is None:
             return self.SOURCE_QUALITY_OCR
+        if str(raw_row["adapter_id"]) == "tr_kap_oda":
+            return self.SOURCE_QUALITY_OFFICIAL
         if str(raw_row["adapter_id"]) == "tr_kap":
             try:
                 meta = json.loads(str(raw_row["payload"]))

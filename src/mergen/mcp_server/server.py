@@ -14,7 +14,7 @@ from mergen.mcp_server.write_tools import register_write_tools
 
 _READ_ONLY_INSTRUCTIONS = (
     "You are connected to mergen in DEFAULT READ-ONLY mode (`mode=ro`, `PRAGMA query_only = ON`, "
-    "no network access). All 11 research tools are safe to call, including live `get_metrics` "
+    "no network access). All 14 research tools are safe to call, including live `get_metrics` "
     "and `compare_funds` (`save_metrics=False`). Workflow: (1) Call `get_workspace_status` and "
     "`list_funds` first so missing coverage is never mistaken for absence of events. "
     "(2) Resolve codes/ISINs with `search_entities`. (3) Cite `get_evidence` (`source_url`, "
@@ -26,7 +26,7 @@ _READ_ONLY_INSTRUCTIONS = (
 )
 
 _ALLOW_WRITE_INSTRUCTIONS = (
-    "You are connected to mergen in OPT-IN `--allow-write` mode. In addition to the 11 read-only "
+    "You are connected to mergen in OPT-IN `--allow-write` mode. In addition to the 14 read-only "
     "research tools, 4 bounded workflow tools are enabled: `sync_fund` (single fund, <=366 days, "
     "rate-limited), `parse_workspace` (offline), `import_file_drop` (restricted to "
     "`<workspace>/imports/<adapter_id>/`), and `manage_review` (reversible entity review/alias). "

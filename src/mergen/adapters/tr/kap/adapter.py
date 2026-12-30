@@ -358,11 +358,17 @@ class KapPdrAdapter:
             ent_type: EntityType = (
                 "company" if (h.is_equity or len(h.isin) == 12) else "security"
             )
+            ent_country = (
+                h.isin[:2]
+                if len(h.isin) == 12 and h.isin[:2].isalpha() and h.isin[-1].isdigit()
+                else "TR"
+            )
             company = Entity.create(
                 entity_type=ent_type,
                 canonical_name=h.issuer_name,
                 primary_code=h.ticker,
                 unique_key=h.isin if len(h.isin) == 12 else f"code:{h.isin}",
+                country=ent_country,
                 created_from_raw_id=raw.id,
                 created_at=raw.fetched_at,
             )

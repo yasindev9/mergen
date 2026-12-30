@@ -583,6 +583,8 @@ def parse_pdr_rows(rows: list[OcrRow]) -> tuple[list[PdrHolding], dict[str, floa
             issuer_name = " ".join(full_name_parts).strip() or ticker
             # Avoid accidentally duplicating ticker inside issuer_name
             issuer_name = re.sub(r"\s+", " ", issuer_name)
+            # Strip recurring PDF subsection prefix on foreign equity lines (e.g. `GY US MSFT`).
+            issuer_name = re.sub(r"^(?:GY|GYS)\s+US\s+", "", issuer_name).strip() or ticker
 
         total_val = _pick_column_number(source_num_row, _TOTAL_VALUE_X)
         group_pct = _pick_column_number(source_num_row, _GROUP_PCT_X)

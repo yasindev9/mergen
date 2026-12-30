@@ -37,7 +37,7 @@ from mergen.analysis import (
     resolve_window,
 )
 from mergen.config import WorkspacePaths
-from mergen.domain.errors import ConfigError
+from mergen.domain.errors import ConfigError, NotFoundError
 from mergen.domain.ids import deterministic_id
 from mergen.domain.models import DerivedMetric, Entity, RunStatus, SyncRun, utc_now_iso
 from mergen.storage import (
@@ -276,9 +276,7 @@ def _resolve_target_fund(ent_repo: EntityRepository, conn: Any, query: str) -> E
     ).fetchone()
     if row:
         return Entity(**dict(row))
-    raise ConfigError(
-        f"Fon bulunamadı: {query!r}. Hazır fonları görmek için `mergen funds` çalıştırın."
-    )
+    raise NotFoundError(f"Fon bulunamadı: {query!r}.")
 
 
 def _persist_derived_metrics(
@@ -1329,6 +1327,14 @@ def _build_highlights(
             bullets.append(
                 f"Birim pay fiyatı dönemde %{metrics.nav.pct_change:+.2f} değişti{extra}."
             )
+    elif metrics.nav.zero_value_date is not None and metrics.nav.pre_zero_pct_change is not None:
+        bm_txt = ""
+        if primary_bm is not None and primary_bm.index_return_pct is not None:
+            bm_txt = f"; aynı dönemde BIST 100 Getiri %{primary_bm.index_return_pct:+.2f}"
+        bullets.append(
+            f"{metrics.nav.zero_value_date} öncesi son pozitif kapanışa kadar birim pay fiyatı "
+            f"%{metrics.nav.pre_zero_pct_change:+.2f} değişti{bm_txt}."
+        )
 
     # 1b) Peak-to-trough drawdown (plain investor risk context + explicit post-peak 0 TL note)
     if metrics.nav.peak_value is not None and metrics.nav.peak_date is not None:

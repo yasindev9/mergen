@@ -55,6 +55,9 @@ def test_drawdown_peak_trough_and_monthly_returns() -> None:
     )
     assert halted.peak_date == "2026-09-15"
     assert halted.zero_value_date == "2026-09-17"
+    assert halted.pct_change is None
+    assert halted.pre_zero_end_value == 98.4
+    assert halted.pre_zero_pct_change is not None and round(halted.pre_zero_pct_change, 2) == -1.6
 
 
 def test_spk_badge_and_critical_vs_routine_filtering() -> None:

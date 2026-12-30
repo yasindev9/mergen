@@ -488,18 +488,28 @@ def render_rich(
     aum = report.metrics.aum
     inv = report.metrics.investors
     flow = report.metrics.net_flow
+    nav_chg = (
+        "[yellow]0 TL / durma[/yellow]"
+        if (nav.pct_change is None and nav.zero_value_date is not None)
+        else _pct_style(nav.pct_change)
+    )
+    aum_chg = (
+        "[yellow]0 TL / durma[/yellow]"
+        if (aum.pct_change is None and aum.zero_value_date is not None)
+        else _pct_style(aum.pct_change)
+    )
     sum_tbl.add_row(
         "Birim Pay Fiyatı",
         _fmt_num(nav.start_value, decimals=4, suffix=" TL"),
         _fmt_num(nav.end_value, decimals=4, suffix=" TL"),
-        _pct_style(nav.pct_change),
+        nav_chg,
         f"[cyan]{_sparkline(nav.sparkline_values)}[/cyan]",
     )
     sum_tbl.add_row(
         "Fon Büyüklüğü",
         _fmt_money_plain(aum.start_value),
         _fmt_money_plain(aum.end_value),
-        _pct_style(aum.pct_change),
+        aum_chg,
         f"[cyan]{_sparkline(aum.sparkline_values)}[/cyan]",
     )
     sum_tbl.add_row(
@@ -953,6 +963,16 @@ def render_markdown(
         report.metrics.investors,
         report.metrics.net_flow,
     )
+    nav_md_chg = (
+        "0 TL / durma"
+        if (nav.pct_change is None and nav.zero_value_date is not None)
+        else f"{_fmt_num(nav.pct_change)}%"
+    )
+    aum_md_chg = (
+        "0 TL / durma"
+        if (aum.pct_change is None and aum.zero_value_date is not None)
+        else f"{_fmt_num(aum.pct_change)}%"
+    )
     lines.extend(
         [
             "",
@@ -961,9 +981,9 @@ def render_markdown(
             "| Gösterge | Başlangıç | Bitiş | Değişim |",
             "| :--- | ---: | ---: | ---: |",
             f"| Birim Pay Fiyatı | {_fmt_num(nav.start_value, decimals=4)} TL | "
-            f"{_fmt_num(nav.end_value, decimals=4)} TL | {_fmt_num(nav.pct_change)}% |",
+            f"{_fmt_num(nav.end_value, decimals=4)} TL | {nav_md_chg} |",
             f"| Fon Büyüklüğü | {_fmt_money_plain(aum.start_value)} | "
-            f"{_fmt_money_plain(aum.end_value)} | {_fmt_num(aum.pct_change)}% |",
+            f"{_fmt_money_plain(aum.end_value)} | {aum_md_chg} |",
             f"| Yatırımcı Sayısı | {_fmt_num(inv.start_value, decimals=0)} | "
             f"{_fmt_num(inv.end_value, decimals=0)} | {_fmt_num(inv.pct_change)}% |",
             f"| Tahmini Net Para Akışı | - | - | {_fmt_money(flow.total_flow_try)} |",

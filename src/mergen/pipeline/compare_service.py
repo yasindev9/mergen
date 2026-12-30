@@ -10,7 +10,7 @@ from mergen.analysis.fund_metrics import TimePoint, detect_fund_profile
 from mergen.analysis.portfolio_diff import HoldingPosition
 from mergen.analysis.windows import resolve_window
 from mergen.config import WorkspacePaths
-from mergen.domain.errors import ConfigError
+from mergen.domain.errors import ConfigError, NotFoundError
 from mergen.domain.models import Entity
 from mergen.pipeline.analyze_service import _load_analysis_config, _resolve_target_fund
 from mergen.storage import EntityRepository, ObservationRepository, open_readonly_connection
@@ -31,7 +31,8 @@ def _load_fund_bundle(
     isin_row = conn.execute(
         """
         SELECT alias_text FROM entity_aliases
-        WHERE canonical_entity_id = ? AND is_active = 1 AND alias_text LIKE 'TR%'
+        WHERE canonical_entity_id = ? AND is_active = 1
+          AND LENGTH(alias_text) = 12 AND alias_text GLOB '[A-Z][A-Z]*[0-9]'
         ORDER BY created_at ASC LIMIT 1
         """,
         (fund.id,),
@@ -112,7 +113,7 @@ def _load_fund_bundle(
             SELECT e.id AS eid, e.primary_code, e.canonical_name, o.value_num,
                    (SELECT a.alias_text FROM entity_aliases a
                     WHERE a.canonical_entity_id = e.id AND a.is_active = 1
-                      AND a.alias_text LIKE 'TR%'
+                      AND LENGTH(a.alias_text) = 12 AND a.alias_text GLOB '[A-Z][A-Z]*[0-9]'
                     ORDER BY a.created_at ASC LIMIT 1) AS isin
             FROM edges ed
             JOIN entities e ON e.id = ed.dst_entity_id
@@ -158,7 +159,7 @@ def _fund_span(conn: Any, fund_id: str, code: str) -> tuple[date, date]:
         (fund_id,),
     ).fetchone()
     if not row or not row["min_d"] or not row["max_d"]:
-        raise ConfigError(f"{code} için işlenmiş gözlem verisi bulunamadı.")
+        raise NotFoundError(f"{code} için işlenmiş gözlem verisi bulunamadı.")
     return date.fromisoformat(str(row["min_d"])), date.fromisoformat(str(row["max_d"]))
 
 

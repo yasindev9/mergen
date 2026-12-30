@@ -1,4 +1,4 @@
-"""Eleven strictly read-only MCP tools (`mode=ro` + `PRAGMA query_only = ON`)."""
+"""Fourteen strictly read-only MCP tools (`mode=ro` + `PRAGMA query_only = ON`)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,16 @@ from typing import Any
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 
+from mergen.analysis.event_chain import (
+    ChainTarget,
+    RawEventInput,
+    _match_prepared,
+    _prepare_event_text,
+    _prepare_target,
+)
+from mergen.analysis.graph_signals import find_single_item_co_occurrences
 from mergen.analysis.portfolio_diff import HoldingPosition, PortfolioSnapshot, diff_snapshots
+from mergen.analysis.windows import resolve_window
 from mergen.config import WorkspacePaths
 from mergen.domain.errors import ConfigError
 from mergen.mcp_server.envelope import McpMode, build_envelope, error_envelope
@@ -21,7 +30,11 @@ from mergen.pipeline import (
     run_analyze,
     run_compare,
 )
+from mergen.pipeline.market_service import get_market_snapshot as _get_market_snapshot
 from mergen.storage import EntityRepository, open_readonly_connection
+
+_ISIN_SQL = "LENGTH(a.alias_text) = 12 AND a.alias_text GLOB '[A-Z][A-Z]*[0-9]'"
+_NON_EQUITY_ISIN_PREFIXES = ("TRT", "TRF", "TRB", "TRD", "TRN", "TRS", "TRY")
 
 _RO_ANNOTATIONS = ToolAnnotations(
     read_only_hint=True,
@@ -145,7 +158,7 @@ def _load_snapshot(
         SELECT o.published_at, e.id AS eid, e.primary_code, e.canonical_name, o.value_num,
                (SELECT a.alias_text FROM entity_aliases a
                 WHERE a.canonical_entity_id = e.id AND a.is_active = 1
-                  AND a.alias_text LIKE 'TR%'
+                  AND {_ISIN_SQL}
                 ORDER BY a.created_at ASC LIMIT 1) AS isin
         FROM edges ed
         JOIN entities e ON e.id = ed.dst_entity_id
@@ -173,13 +186,224 @@ def _load_snapshot(
     return PortfolioSnapshot(snapshot_date=snap_date, published_at=pub_at, holdings=holdings)
 
 
+def _cutoff_upper(cutoff: str) -> str:
+    return cutoff + "T23:59:59+99:99" if len(cutoff) == 10 else cutoff
+
+
+def _collect_referenced_source_ids(payload: dict[str, Any]) -> set[str]:
+    """Collect citation `ref_id` keys still referenced inside a pruned `get_metrics` payload."""
+    refs: set[str] = set()
+    chains = payload.get("event_chains")
+    if isinstance(chains, (list, tuple)):
+        for ch in chains:
+            if not isinstance(ch, dict):
+                continue
+            nodes = ch.get("nodes") or ()
+            for node in nodes:
+                if not isinstance(node, dict):
+                    continue
+                rid = node.get("ref_id")
+                if isinstance(rid, str) and rid:
+                    refs.add(rid)
+                rids = node.get("ref_ids") or ()
+                for r in rids:
+                    if isinstance(r, str) and r:
+                        refs.add(r)
+    stats = payload.get("stats")
+    if isinstance(stats, dict):
+        for win in stats.get("event_windows") or ():
+            if isinstance(win, dict):
+                rid = win.get("ref_id")
+                if isinstance(rid, str) and rid:
+                    refs.add(rid)
+    return refs
+
+
+def _run_co_occurrences_fast(
+    conn: sqlite3.Connection,
+    fund_row: dict[str, Any],
+    *,
+    window: str | None,
+    as_of: str | None,
+    limit: int,
+) -> tuple[list[Any], str, str]:
+    """Compute single-item co-occurrences without running TEFAS/EVDS/MAD/ML pipelines."""
+    from datetime import date as _date
+
+    fund_id = str(fund_row["id"])
+    fund_code = str(fund_row["primary_code"] or fund_id[:8])
+    date_bounds = conn.execute(
+        """
+        SELECT MIN(effective_date) AS min_d, MAX(effective_date) AS max_d
+        FROM observations
+        WHERE subject_type = 'entity' AND subject_id = ? AND metric_name = 'nav_price'
+        """,
+        (fund_id,),
+    ).fetchone()
+    if date_bounds and date_bounds["min_d"] and date_bounds["max_d"]:
+        min_d = _date.fromisoformat(str(date_bounds["min_d"]))
+        max_d = _date.fromisoformat(str(date_bounds["max_d"]))
+    else:
+        fallback_d = _default_as_of(conn) or _date.today().isoformat()
+        min_d = _date.fromisoformat(fallback_d)
+        max_d = min_d
+
+    resolved_window = resolve_window(
+        window=window,
+        date_from=None,
+        date_to=None,
+        as_of=as_of,
+        earliest_date=min_d,
+        latest_date=max_d,
+    )
+    cutoff_pub = _cutoff_upper(resolved_window.as_of_iso)
+
+    fund_isin_row = conn.execute(
+        f"""
+        SELECT a.alias_text FROM entity_aliases a
+        WHERE a.canonical_entity_id = ? AND a.is_active = 1 AND {_ISIN_SQL}
+        ORDER BY a.created_at ASC LIMIT 1
+        """,
+        (fund_id,),
+    ).fetchone()
+    targets: list[ChainTarget] = [
+        ChainTarget(
+            entity_id=fund_id,
+            ticker=fund_code,
+            name=str(fund_row["canonical_name"]),
+            isin=str(fund_isin_row[0]) if fund_isin_row else None,
+        )
+    ]
+    seen_ids = {fund_id}
+    h_rows = conn.execute(
+        f"""
+        SELECT DISTINCT e.id AS eid, e.primary_code, e.canonical_name,
+               (SELECT a.alias_text FROM entity_aliases a
+                WHERE a.canonical_entity_id = e.id AND a.is_active = 1
+                  AND {_ISIN_SQL}
+                ORDER BY a.created_at ASC LIMIT 1) AS isin
+        FROM edges ed
+        JOIN entities e ON e.id = ed.dst_entity_id
+        WHERE ed.src_entity_id = ? AND ed.relation_type = 'HOLDS'
+          AND ed.published_at <= ?
+        """,
+        (fund_id, cutoff_pub),
+    ).fetchall()
+    for r in h_rows:
+        eid = str(r["eid"])
+        isin_val = str(r["isin"]) if r["isin"] else None
+        if eid in seen_ids or not isin_val or isin_val.startswith(_NON_EQUITY_ISIN_PREFIXES):
+            continue
+        seen_ids.add(eid)
+        targets.append(
+            ChainTarget(
+                entity_id=eid,
+                ticker=str(r["primary_code"] or eid[:8]),
+                name=str(r["canonical_name"] or eid[:8]),
+                isin=isin_val,
+            )
+        )
+
+    ev_rows = conn.execute(
+        """
+        SELECT ev.id, ev.primary_entity_id, ev.event_type, ev.effective_date,
+               ev.published_at, ev.fetched_at, ev.title, COALESCE(ev.summary, '') AS summary,
+               COALESCE(evi.source_url, '') AS source_url,
+               COALESCE(evi.raw_excerpt, '') AS raw_excerpt
+        FROM events ev
+        LEFT JOIN record_evidence re
+          ON re.record_type = 'event' AND re.record_id = ev.id
+        LEFT JOIN evidence evi ON evi.id = re.evidence_id
+        WHERE ev.event_type IN ('disclosure', 'bulletin_item', 'regulatory_decision')
+          AND ev.published_at <= ?
+          AND COALESCE(ev.effective_date, SUBSTR(ev.published_at,1,10)) >= ?
+          AND COALESCE(ev.effective_date, SUBSTR(ev.published_at,1,10)) <= ?
+        ORDER BY ev.published_at ASC, ev.id ASC
+        """,
+        (cutoff_pub, resolved_window.start_iso, resolved_window.end_iso),
+    ).fetchall()
+    events = [
+        RawEventInput(
+            event_id=str(r["id"]),
+            event_type=str(r["event_type"]),
+            effective_date=str(r["effective_date"] or r["published_at"])[:10],
+            published_at=str(r["published_at"]),
+            fetched_at=str(r["fetched_at"]),
+            title=str(r["title"]),
+            summary=str(r["summary"]),
+            source_url=str(r["source_url"]),
+            raw_excerpt=str(r["raw_excerpt"]),
+            entity_id=str(r["primary_entity_id"]) if r["primary_entity_id"] else None,
+        )
+        for r in ev_rows
+    ]
+    pairs = find_single_item_co_occurrences(
+        events,
+        targets,
+        as_of=resolved_window.as_of_iso,
+        max_pairs=limit + 1,
+    )
+    return (
+        pairs,
+        resolved_window.as_of_iso,
+        f"{resolved_window.start_iso}..{resolved_window.end_iso}",
+    )
+
+
+def _fetch_incident_edges(
+    conn: sqlite3.Connection,
+    node_ids: set[str],
+    *,
+    cutoff: str | None,
+    active_only: bool,
+) -> list[dict[str, Any]]:
+    """Fetch only edges touching `node_ids` instead of loading the entire `edges` table."""
+    if not node_ids:
+        return []
+    ordered_ids = sorted(node_ids)
+    placeholders = ",".join("?" for _ in ordered_ids)
+    clauses = [f"(src_entity_id IN ({placeholders}) OR dst_entity_id IN ({placeholders}))"]
+    params: list[Any] = [*ordered_ids, *ordered_ids]
+    if cutoff:
+        clauses.append("published_at <= ?")
+        params.append(_cutoff_upper(cutoff))
+    if active_only:
+        clauses.append("valid_to IS NULL")
+    rows = conn.execute(
+        f"""
+        SELECT * FROM edges
+        WHERE {' AND '.join(clauses)}
+        ORDER BY valid_from DESC, published_at DESC, id ASC
+        """,
+        params,
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _dedupe_parallel_edges(edges: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep only the most recent edge per `(src_entity_id, dst_entity_id, relation_type)`."""
+    seen: set[tuple[str, str, str]] = set()
+    kept: list[dict[str, Any]] = []
+    for ed in edges:
+        key = (
+            str(ed["src_entity_id"]),
+            str(ed["dst_entity_id"]),
+            str(ed["relation_type"]),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        kept.append(ed)
+    return kept
+
+
 def register_read_tools(
     server: MCPServer[Any],
     paths: WorkspacePaths,
     *,
     mode: McpMode,
 ) -> None:
-    """Register all 11 read-only research tools backed by SQLite `mode=ro`."""
+    """Register all 14 read-only research tools backed by SQLite `mode=ro`."""
 
     @server.tool(
         name="get_workspace_status",
@@ -450,6 +674,7 @@ def register_read_tools(
         date_to: str | None = None,
         as_of: str | None = None,
         event_type: str | None = None,
+        include_mentioned: bool = False,
         limit: int = 50,
     ) -> dict[str, Any]:
         try:
@@ -467,11 +692,12 @@ def register_read_tools(
                         method="get_entity_timeline",
                     )
                 cutoff = as_of or _default_as_of(ro)
+                ent_id = str(resolved["id"])
                 clauses = ["ev.primary_entity_id = ?"]
-                params: list[Any] = [str(resolved["id"])]
+                params: list[Any] = [ent_id]
                 if cutoff:
                     clauses.append("ev.published_at <= ?")
-                    params.append(cutoff + "T23:59:59+99:99" if len(cutoff) == 10 else cutoff)
+                    params.append(_cutoff_upper(cutoff))
                 if date_from:
                     clauses.append("COALESCE(ev.effective_date, SUBSTR(ev.published_at,1,10)) >= ?")
                     params.append(date_from)
@@ -494,10 +720,121 @@ def register_read_tools(
                     """,
                     params,
                 ).fetchall()
-                truncated = len(rows) > cap
+                collected: dict[str, dict[str, Any]] = {}
+                for r in rows:
+                    item = dict(r)
+                    item["match_source"] = "primary"
+                    collected[str(r["id"])] = item
+
+                if include_mentioned and len(collected) < cap + 1:
+                    edge_clauses = [
+                        "ed.relation_type IN ('DECISION_ON', 'MENTIONS')",
+                        "(ed.src_entity_id = ? OR ed.dst_entity_id = ?)",
+                    ]
+                    edge_params: list[Any] = [ent_id, ent_id]
+                    if cutoff:
+                        edge_clauses.append("ev.published_at <= ?")
+                        edge_params.append(_cutoff_upper(cutoff))
+                    edge_rows = ro.execute(
+                        f"""
+                        SELECT DISTINCT ev.id, ev.event_type, ev.title, ev.summary,
+                               ev.effective_date, ev.published_at, ev.fetched_at
+                        FROM edges ed
+                        JOIN events ev
+                          ON ev.raw_record_id = ed.raw_record_id
+                         AND ev.event_type IN ('regulatory_decision', 'bulletin_item', 'disclosure')
+                        WHERE {' AND '.join(edge_clauses)}
+                        ORDER BY ev.published_at DESC, ev.id ASC
+                        LIMIT ?
+                        """,
+                        [*edge_params, cap + 1],
+                    ).fetchall()
+                    for r in edge_rows:
+                        ev_id = str(r["id"])
+                        if ev_id not in collected:
+                            item = dict(r)
+                            item["match_source"] = "edge"
+                            collected[ev_id] = item
+
+                    if len(collected) < cap + 1:
+                        isin_row = ro.execute(
+                            f"""
+                            SELECT a.alias_text FROM entity_aliases a
+                            WHERE a.canonical_entity_id = ? AND a.is_active = 1 AND {_ISIN_SQL}
+                            ORDER BY a.created_at ASC LIMIT 1
+                            """,
+                            (ent_id,),
+                        ).fetchone()
+                        target = _prepare_target(
+                            ChainTarget(
+                                entity_id=ent_id,
+                                ticker=str(resolved["primary_code"] or ent_id[:8]),
+                                name=str(resolved["canonical_name"]),
+                                isin=str(isin_row[0]) if isin_row else None,
+                            )
+                        )
+                        m_clauses = ["ev.primary_entity_id IS NOT ?"]
+                        m_params: list[Any] = [ent_id]
+                        if cutoff:
+                            m_clauses.append("ev.published_at <= ?")
+                            m_params.append(_cutoff_upper(cutoff))
+                        if date_from:
+                            m_clauses.append(
+                                "COALESCE(ev.effective_date, SUBSTR(ev.published_at,1,10)) >= ?"
+                            )
+                            m_params.append(date_from)
+                        if date_to:
+                            m_clauses.append(
+                                "COALESCE(ev.effective_date, SUBSTR(ev.published_at,1,10)) <= ?"
+                            )
+                            m_params.append(date_to)
+                        if event_type:
+                            m_clauses.append("ev.event_type = ?")
+                            m_params.append(event_type.strip().lower())
+                        cand_rows = ro.execute(
+                            f"""
+                            SELECT ev.id, ev.event_type, ev.title, ev.summary,
+                                   ev.effective_date, ev.published_at, ev.fetched_at,
+                                   COALESCE(evi.raw_excerpt, '') AS raw_excerpt
+                            FROM events ev
+                            LEFT JOIN record_evidence re
+                              ON re.record_type = 'event' AND re.record_id = ev.id
+                            LEFT JOIN evidence evi ON evi.id = re.evidence_id
+                            WHERE {' AND '.join(m_clauses)}
+                            ORDER BY ev.published_at DESC, ev.id ASC
+                            """,
+                            m_params,
+                        ).fetchall()
+                        for r in cand_rows:
+                            ev_id = str(r["id"])
+                            if ev_id in collected:
+                                continue
+                            blob = f"{r['title']}\n{r['summary'] or ''}\n{r['raw_excerpt']}"
+                            ev_prep = _prepare_event_text(blob)
+                            hit = _match_prepared(ev_prep, target, auto_threshold=88.0)
+                            if hit is not None and hit.status == "matched":
+                                collected[ev_id] = {
+                                    "id": ev_id,
+                                    "event_type": r["event_type"],
+                                    "title": r["title"],
+                                    "summary": r["summary"],
+                                    "effective_date": r["effective_date"],
+                                    "published_at": r["published_at"],
+                                    "fetched_at": r["fetched_at"],
+                                    "match_source": "mentioned",
+                                }
+                                if len(collected) >= cap + 1:
+                                    break
+
+                sorted_events = sorted(
+                    collected.values(),
+                    key=lambda x: (str(x["published_at"]), str(x["id"])),
+                    reverse=True,
+                )
+                truncated = len(sorted_events) > cap
                 events_out: list[dict[str, Any]] = []
-                for r in rows[:cap]:
-                    eid = str(r["id"])
+                for item in sorted_events[:cap]:
+                    eid = str(item["id"])
                     evd_ids = [
                         str(er[0])
                         for er in ro.execute(
@@ -506,7 +843,6 @@ def register_read_tools(
                             (eid,),
                         ).fetchall()
                     ]
-                    item = dict(r)
                     item["evidence_ids"] = evd_ids
                     events_out.append(item)
             finally:
@@ -550,6 +886,7 @@ def register_read_tools(
         max_depth: int = 2,
         as_of: str | None = None,
         active_only: bool = True,
+        deduplicate: bool = True,
         limit: int = 100,
     ) -> dict[str, Any]:
         try:
@@ -575,28 +912,38 @@ def register_read_tools(
                         method="trace_connections",
                     )
                 cutoff = as_of or _default_as_of(ro)
-                clauses = ["1=1"]
-                params: list[Any] = []
-                if cutoff:
-                    clauses.append("published_at <= ?")
-                    params.append(cutoff + "T23:59:59+99:99" if len(cutoff) == 10 else cutoff)
-                if active_only:
-                    clauses.append("valid_to IS NULL")
-                all_edges = [
-                    dict(r)
-                    for r in ro.execute(
-                        f"SELECT * FROM edges WHERE {' AND '.join(clauses)}",
-                        params,
-                    ).fetchall()
-                ]
-                adj: dict[str, list[tuple[str, dict[str, Any]]]] = {}
-                for ed in all_edges:
-                    s_id = str(ed["src_entity_id"])
-                    t_id = str(ed["dst_entity_id"])
-                    adj.setdefault(s_id, []).append((t_id, ed))
-                    adj.setdefault(t_id, []).append((s_id, ed))
-
                 src_id = str(src["id"])
+
+                adj: dict[str, list[tuple[str, dict[str, Any]]]] = {}
+                seen_edge_ids: set[str] = set()
+                expanded: set[str] = set()
+                ring: set[str] = {src_id}
+                for _ in range(depth):
+                    to_query = ring - expanded
+                    if not to_query:
+                        break
+                    expanded.update(to_query)
+                    fetched = _fetch_incident_edges(
+                        ro, to_query, cutoff=cutoff, active_only=active_only
+                    )
+                    if active_only and deduplicate:
+                        fetched = _dedupe_parallel_edges(fetched)
+                    next_ring: set[str] = set()
+                    for ed in fetched:
+                        ed_id = str(ed["id"])
+                        if ed_id in seen_edge_ids:
+                            continue
+                        seen_edge_ids.add(ed_id)
+                        s_id = str(ed["src_entity_id"])
+                        t_id = str(ed["dst_entity_id"])
+                        adj.setdefault(s_id, []).append((t_id, ed))
+                        adj.setdefault(t_id, []).append((s_id, ed))
+                        if s_id not in expanded:
+                            next_ring.add(s_id)
+                        if t_id not in expanded:
+                            next_ring.add(t_id)
+                    ring = next_ring
+
                 if dst is not None:
                     dst_id = str(dst["id"])
                     queue: deque[tuple[str, list[dict[str, Any]]]] = deque([(src_id, [])])
@@ -622,20 +969,32 @@ def register_read_tools(
                     truncated = False
                 else:
                     seen_nodes = {src_id}
-                    frontier = [(src_id, 0)]
+                    frontier: deque[tuple[str, int]] = deque([(src_id, 0)])
                     collected_edges: dict[str, dict[str, Any]] = {}
-                    while frontier and len(collected_edges) < cap:
-                        cur, d_lvl = frontier.pop(0)
+                    seen_pair_keys: set[tuple[str, str, str]] = set()
+                    truncated = False
+                    while frontier:
+                        cur, d_lvl = frontier.popleft()
                         if d_lvl >= depth:
                             continue
                         for nxt, ed in adj.get(cur, []):
+                            pair_key = (
+                                str(ed["src_entity_id"]),
+                                str(ed["dst_entity_id"]),
+                                str(ed["relation_type"]),
+                            )
+                            if active_only and deduplicate and pair_key in seen_pair_keys:
+                                continue
+                            if len(collected_edges) >= cap:
+                                truncated = True
+                                break
+                            seen_pair_keys.add(pair_key)
                             collected_edges[str(ed["id"])] = ed
                             if nxt not in seen_nodes:
                                 seen_nodes.add(nxt)
                                 frontier.append((nxt, d_lvl + 1))
-                            if len(collected_edges) >= cap:
-                                break
-                    truncated = len(collected_edges) >= cap
+                        if truncated:
+                            break
                     data_out = {
                         "source": _entity_brief(ro, src_id),
                         "nodes": [_entity_brief(ro, nid) for nid in sorted(seen_nodes)],
@@ -790,23 +1149,31 @@ def register_read_tools(
                         method="find_co_occurrences",
                     )
                 target_fund = funds[0].code
-            report = run_analyze(
-                paths,
-                target_fund,
-                window=window,
-                as_of=as_of,
-                save_metrics=False,
-            )
-            pairs = list(report.graph.co_occurrences) if report.graph else []
+            ro = open_readonly_connection(paths.db_path)
+            try:
+                fund_row = _resolve_entity_row(ro, target_fund)
+                if fund_row is None or str(fund_row["entity_type"]) != "fund":
+                    return build_envelope(
+                        "not_found",
+                        reason=f"Fund not found: {target_fund!r}.",
+                        suggested_alternative="Call `list_funds` to see available funds.",
+                        mode=mode,
+                        method="find_co_occurrences",
+                    )
+                pairs, as_of_iso, win_str = _run_co_occurrences_fast(
+                    ro, fund_row, window=window, as_of=as_of, limit=cap
+                )
+            finally:
+                ro.close()
             truncated = len(pairs) > cap
             return build_envelope(
                 "ok",
                 {
-                    "fund_code": report.fund_code,
+                    "fund_code": str(fund_row["primary_code"] or target_fund.upper()),
                     "pairs": pairs[:cap],
                 },
-                as_of=report.window.as_of_iso,
-                window=f"{report.window.start_iso}..{report.window.end_iso}",
+                as_of=as_of_iso,
+                window=win_str,
                 method="single_item_co_occurrence",
                 mode=mode,
                 limit=cap,
@@ -836,6 +1203,7 @@ def register_read_tools(
         date_to: str | None = None,
         as_of: str | None = None,
         include_event_chains: bool = False,
+        include_diffs: bool = True,
         max_chains: int = 6,
     ) -> dict[str, Any]:
         try:
@@ -850,10 +1218,21 @@ def register_read_tools(
                 save_metrics=False,
             )
             payload = report_to_dict(report)
+            if not include_diffs:
+                payload.pop("overall_diff", None)
+                payload.pop("monthly_diffs", None)
             if not include_event_chains:
                 payload.pop("event_chains", None)
-            elif "event_chains" in payload and isinstance(payload["event_chains"], list):
-                payload["event_chains"] = payload["event_chains"][: max(1, min(max_chains, 20))]
+            elif "event_chains" in payload and isinstance(payload["event_chains"], (list, tuple)):
+                chain_cap = max(1, min(max_chains, 20))
+                payload["event_chains"] = list(payload["event_chains"][:chain_cap])
+
+            all_sources = payload.get("sources")
+            if isinstance(all_sources, dict):
+                keep_refs = _collect_referenced_source_ids(payload)
+                payload["sources"] = {
+                    k: v for k, v in all_sources.items() if k in keep_refs
+                }
 
             ro = open_readonly_connection(paths.db_path)
             try:
@@ -871,7 +1250,10 @@ def register_read_tools(
                 metrics_stale=stale,
             )
         except Exception as exc:
-            return error_envelope(exc, mode=mode, method="get_metrics")
+            env = error_envelope(exc, mode=mode, method="get_metrics")
+            if env["status"] == "not_found":
+                env["suggested_alternative"] = "Call `list_funds` to see available funds."
+            return env
 
     @server.tool(
         name="compare_funds",
@@ -915,13 +1297,254 @@ def register_read_tools(
             return error_envelope(exc, mode=mode, method="compare_funds")
 
     @server.tool(
+        name="get_market_snapshot",
+        description=(
+            "Return the latest local EVDS3 market snapshot (strictly read-only, no sync): "
+            "BIST 100, XTUMY, sector indices, BIST Gold (TL/kg & USD/oz), USD/TRY, EUR/TRY, "
+            "and TCMB AOFM policy rate with daily change."
+        ),
+        annotations=_RO_ANNOTATIONS,
+    )
+    def get_market_snapshot_tool() -> dict[str, Any]:
+        try:
+            _require_db(paths)
+            snap = _get_market_snapshot(paths, sync_first=False)
+            return build_envelope(
+                "ok",
+                snap,
+                as_of=snap.latest_date,
+                method="get_market_snapshot",
+                mode=mode,
+            )
+        except Exception as exc:
+            return error_envelope(exc, mode=mode, method="get_market_snapshot")
+
+    @server.tool(
+        name="get_holdings",
+        description=(
+            "Lightweight lookup of a fund's disclosed KAP PDR portfolio weights for a "
+            "single `snapshot_date` (or latest `<= as_of`). Much smaller and faster than "
+            "`get_metrics` when you only need current or dated holdings."
+        ),
+        annotations=_RO_ANNOTATIONS,
+    )
+    def get_holdings(
+        fund_code: str,
+        snapshot_date: str | None = None,
+        as_of: str | None = None,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        try:
+            _require_db(paths)
+            cap = _clamp_limit(limit, maximum=200)
+            ro = open_readonly_connection(paths.db_path)
+            try:
+                fund = _resolve_entity_row(ro, fund_code)
+                if fund is None or str(fund["entity_type"]) != "fund":
+                    return build_envelope(
+                        "not_found",
+                        reason=f"Fund not found: {fund_code!r}.",
+                        suggested_alternative="Call `list_funds` to see available funds.",
+                        mode=mode,
+                        method="get_holdings",
+                    )
+                cutoff = as_of or _default_as_of(ro)
+                pub_clause = "AND o.published_at <= ?" if cutoff else ""
+                args: list[Any] = [str(fund["id"])]
+                if cutoff:
+                    args.append(_cutoff_upper(cutoff))
+                dates = [
+                    str(r[0])
+                    for r in ro.execute(
+                        f"""
+                        SELECT DISTINCT o.effective_date
+                        FROM edges ed
+                        JOIN observations o
+                          ON o.subject_type = 'edge' AND o.subject_id = ed.id
+                         AND o.metric_name = 'portfolio_weight_pct'
+                        WHERE ed.src_entity_id = ? AND ed.relation_type = 'HOLDS' {pub_clause}
+                        ORDER BY o.effective_date DESC
+                        """,
+                        args,
+                    ).fetchall()
+                ]
+                if not dates:
+                    return build_envelope(
+                        "not_found",
+                        {"available_dates": []},
+                        reason=f"No PDR holdings found for {fund['primary_code']}.",
+                        as_of=cutoff,
+                        mode=mode,
+                        method="get_holdings",
+                    )
+                chosen = snapshot_date or dates[0]
+                if chosen not in dates:
+                    return build_envelope(
+                        "not_found",
+                        {"available_dates": dates},
+                        reason=f"Snapshot date not found: {chosen}.",
+                        as_of=cutoff,
+                        mode=mode,
+                        method="get_holdings",
+                    )
+                h_params: list[Any] = [str(fund["id"]), chosen]
+                h_pub = ""
+                if cutoff:
+                    h_pub = "AND o.published_at <= ?"
+                    h_params.append(_cutoff_upper(cutoff))
+                rows = ro.execute(
+                    f"""
+                    SELECT e.id AS entity_id, e.primary_code AS ticker,
+                           e.canonical_name AS name, e.country, o.value_num AS weight_pct,
+                           o.published_at,
+                           (SELECT a.alias_text FROM entity_aliases a
+                            WHERE a.canonical_entity_id = e.id AND a.is_active = 1
+                              AND {_ISIN_SQL}
+                            ORDER BY a.created_at ASC LIMIT 1) AS isin
+                    FROM edges ed
+                    JOIN entities e ON e.id = ed.dst_entity_id
+                    JOIN observations o
+                      ON o.subject_type = 'edge' AND o.subject_id = ed.id
+                     AND o.metric_name = 'portfolio_weight_pct'
+                    WHERE ed.src_entity_id = ? AND ed.relation_type = 'HOLDS'
+                      AND o.effective_date = ? {h_pub}
+                    ORDER BY o.value_num DESC, e.primary_code ASC
+                    LIMIT ?
+                    """,
+                    [*h_params, cap + 1],
+                ).fetchall()
+                truncated = len(rows) > cap
+                holdings_out = [dict(r) for r in rows[:cap]]
+            finally:
+                ro.close()
+            return build_envelope(
+                "ok",
+                {
+                    "fund_code": fund["primary_code"],
+                    "snapshot_date": chosen,
+                    "available_dates": dates,
+                    "holdings": holdings_out,
+                },
+                as_of=cutoff,
+                window=chosen,
+                method="get_holdings",
+                mode=mode,
+                limit=cap,
+                truncated=truncated,
+            )
+        except Exception as exc:
+            return error_envelope(exc, mode=mode, method="get_holdings")
+
+    @server.tool(
+        name="get_series",
+        description=(
+            "Lightweight lookup of raw daily time-series observations for a fund "
+            "(`nav_price`, `aum`, `investor_count`, `shares_outstanding`, `alloc_*`) or "
+            "EVDS3 index/macro series (`index_close`, `fx_rate`, `policy_rate_pct`). "
+            "Respects `published_at <= as_of`."
+        ),
+        annotations=_RO_ANNOTATIONS,
+    )
+    def get_series(
+        entity: str,
+        metric_name: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        as_of: str | None = None,
+        limit: int = 180,
+    ) -> dict[str, Any]:
+        try:
+            _require_db(paths)
+            cap = _clamp_limit(limit, maximum=500)
+            ro = open_readonly_connection(paths.db_path)
+            try:
+                resolved = _resolve_entity_row(ro, entity)
+                if resolved is None:
+                    return build_envelope(
+                        "not_found",
+                        reason=f"Entity not found: {entity!r}.",
+                        suggested_alternative="Call `list_funds` or `search_entities`.",
+                        mode=mode,
+                        method="get_series",
+                    )
+                ent_id = str(resolved["id"])
+                cutoff = as_of or _default_as_of(ro)
+                chosen_metric = (
+                    metric_name.strip()
+                    if metric_name
+                    else ("nav_price" if str(resolved["entity_type"]) == "fund" else "index_close")
+                )
+                clauses = ["subject_type = 'entity'", "subject_id = ?", "metric_name = ?"]
+                params: list[Any] = [ent_id, chosen_metric]
+                if cutoff:
+                    clauses.append("published_at <= ?")
+                    params.append(_cutoff_upper(cutoff))
+                if date_from:
+                    clauses.append("effective_date >= ?")
+                    params.append(date_from)
+                if date_to:
+                    clauses.append("effective_date <= ?")
+                    params.append(date_to)
+                avail = [
+                    str(r[0])
+                    for r in ro.execute(
+                        "SELECT DISTINCT metric_name FROM observations "
+                        "WHERE subject_type = 'entity' AND subject_id = ? "
+                        "ORDER BY metric_name ASC",
+                        (ent_id,),
+                    ).fetchall()
+                ]
+                rows = ro.execute(
+                    f"""
+                    SELECT effective_date, published_at, value_num, unit, currency,
+                           price_adjustment
+                    FROM observations
+                    WHERE {' AND '.join(clauses)}
+                    ORDER BY effective_date DESC
+                    LIMIT ?
+                    """,
+                    [*params, cap + 1],
+                ).fetchall()
+                truncated = len(rows) > cap
+                points = [dict(r) for r in reversed(rows[:cap])]
+            finally:
+                ro.close()
+            if not points:
+                return build_envelope(
+                    "not_found",
+                    {"available_metrics": avail},
+                    reason=f"No points for metric {chosen_metric!r} on {entity!r}.",
+                    as_of=cutoff,
+                    mode=mode,
+                    method="get_series",
+                )
+            return build_envelope(
+                "ok",
+                {
+                    "entity": resolved["primary_code"] or ent_id,
+                    "metric_name": chosen_metric,
+                    "available_metrics": avail,
+                    "points": points,
+                },
+                as_of=cutoff,
+                window=f"{date_from or '*'}..{date_to or '*'}",
+                method="get_series",
+                mode=mode,
+                limit=cap,
+                truncated=truncated,
+            )
+        except Exception as exc:
+            return error_envelope(exc, mode=mode, method="get_series")
+
+    @server.tool(
         name="get_evidence",
         description=(
             "Retrieve verifiable primary provenance (`source_url`, `published_at`, "
             "`fetched_at`, `adapter_id`, and `raw_excerpt`). Always call this tool to cite "
             "exact source excerpts before stating any factual claim about an event, edge, "
             "or regulatory action. Lookup by `evidence_id`, OR `(record_type, record_id)` "
-            "(`event`, `edge`, `observation`), OR full-text `query` via `evidence_fts`."
+            "(`event`, `edge`, `observation`), OR full-text `query` via `evidence_fts`. "
+            "Supports `as_of`, `adapter_id`, `date_from`, and `date_to` filters."
         ),
         annotations=_RO_ANNOTATIONS,
     )
@@ -930,6 +1553,10 @@ def register_read_tools(
         record_type: str | None = None,
         record_id: str | None = None,
         query: str | None = None,
+        as_of: str | None = None,
+        adapter_id: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
         limit: int = 20,
     ) -> dict[str, Any]:
         try:
@@ -937,32 +1564,48 @@ def register_read_tools(
             cap = _clamp_limit(limit, maximum=100)
             ro = open_readonly_connection(paths.db_path)
             try:
-                as_of = _default_as_of(ro)
+                cutoff = as_of or _default_as_of(ro)
+                extra_clauses: list[str] = []
+                extra_params: list[Any] = []
+                if cutoff:
+                    extra_clauses.append("ev.published_at <= ?")
+                    extra_params.append(_cutoff_upper(cutoff))
+                if adapter_id:
+                    extra_clauses.append("ev.adapter_id = ?")
+                    extra_params.append(adapter_id.strip())
+                if date_from:
+                    extra_clauses.append("SUBSTR(ev.published_at, 1, 10) >= ?")
+                    extra_params.append(date_from.strip())
+                if date_to:
+                    extra_clauses.append("SUBSTR(ev.published_at, 1, 10) <= ?")
+                    extra_params.append(date_to.strip())
+                extra_sql = (" AND " + " AND ".join(extra_clauses)) if extra_clauses else ""
+
                 if evidence_id:
                     rows = ro.execute(
-                        "SELECT * FROM evidence WHERE id = ?",
-                        (evidence_id.strip(),),
+                        "SELECT ev.* FROM evidence ev WHERE ev.id = ?" + extra_sql,
+                        (evidence_id.strip(), *extra_params),
                     ).fetchall()
                 elif record_type and record_id:
                     rows = ro.execute(
-                        """
+                        f"""
                         SELECT ev.* FROM record_evidence re
                         JOIN evidence ev ON ev.id = re.evidence_id
-                        WHERE re.record_type = ? AND re.record_id = ?
+                        WHERE re.record_type = ? AND re.record_id = ?{extra_sql}
                         ORDER BY ev.published_at ASC LIMIT ?
                         """,
-                        (record_type.strip().lower(), record_id.strip(), cap),
+                        (record_type.strip().lower(), record_id.strip(), *extra_params, cap + 1),
                     ).fetchall()
                 elif query:
                     safe_fts = '"' + query.strip().replace('"', '""') + '"'
                     rows = ro.execute(
-                        """
+                        f"""
                         SELECT ev.* FROM evidence_fts f
                         JOIN evidence ev ON ev.id = f.evidence_id
-                        WHERE evidence_fts MATCH ?
+                        WHERE evidence_fts MATCH ?{extra_sql}
                         ORDER BY ev.published_at DESC LIMIT ?
                         """,
-                        (safe_fts, cap),
+                        (safe_fts, *extra_params, cap + 1),
                     ).fetchall()
                 else:
                     return build_envelope(
@@ -971,7 +1614,8 @@ def register_read_tools(
                         mode=mode,
                         method="get_evidence",
                     )
-                items = [dict(r) for r in rows]
+                truncated = len(rows) > cap
+                items = [dict(r) for r in rows[:cap]]
             finally:
                 ro.close()
 
@@ -980,17 +1624,19 @@ def register_read_tools(
                     "not_found",
                     [],
                     reason="No matching evidence records found.",
-                    as_of=as_of,
+                    as_of=cutoff,
                     mode=mode,
                     method="get_evidence",
                 )
             return build_envelope(
                 "ok",
                 items,
-                as_of=as_of,
+                as_of=cutoff,
+                window=f"{date_from or '*'}..{date_to or '*'}",
                 method="get_evidence",
                 mode=mode,
                 limit=cap,
+                truncated=truncated,
             )
         except Exception as exc:
             return error_envelope(exc, mode=mode, method="get_evidence")

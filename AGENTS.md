@@ -4,7 +4,7 @@
 
 ## Two-Mode MCP Server
 
-- **Default (`mergen mcp`):** Strictly **read-only** (`mode=ro`, `PRAGMA query_only = ON`, zero network access). Registers **11 read-only research tools**, including live `get_metrics` and `compare_funds` (`save_metrics=False`).
+- **Default (`mergen mcp`):** Strictly **read-only** (`mode=ro`, `PRAGMA query_only = ON`, zero network access). Registers **14 read-only research tools**, including lightweight `get_market_snapshot`, `get_holdings`, `get_series`, `get_evidence` (with `as_of`/adapter/date filters), plus live `get_metrics` and `compare_funds` (`save_metrics=False`).
 - **Opt-in (`mergen mcp --allow-write`):** Explicitly enabled by the user in their MCP config for zero-console workflows. Adds **4 bounded workflow tools**:
   1. `sync_fund` — single fund only, max `366` days per call, respects configured `rate_limit_rps`.
   2. `parse_workspace` — offline `raw_records` → processed graph (`manual_review > digital/pdfplumber > rapidocr` preserved).

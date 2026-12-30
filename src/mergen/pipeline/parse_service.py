@@ -38,7 +38,9 @@ class ParseSummary:
 
 
 def _raw_source_quality(raw: RawRecord) -> int:
-    """Rank source fidelity: digital/official text outranks OCR PDFs."""
+    """Rank source fidelity: official KAP API > digital PDF > OCR PDF."""
+    if raw.adapter_id == "tr_kap_oda":
+        return EntityRepository.SOURCE_QUALITY_OFFICIAL
     if raw.adapter_id == "tr_kap":
         try:
             payload = json.loads(raw.payload)

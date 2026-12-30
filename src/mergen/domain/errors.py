@@ -45,3 +45,7 @@ class ReadOnlyViolationError(EngineError):
 
 class NotApplicableError(EngineError):
     code = "not_applicable"
+
+
+class NotFoundError(EngineError):
+    code = "not_found"

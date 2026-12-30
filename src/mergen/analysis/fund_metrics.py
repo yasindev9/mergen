@@ -59,6 +59,8 @@ class PeriodMetricSummary:
     max_drawdown_pct: float | None = None
     monthly_returns: tuple[MonthlyReturn, ...] = ()
     zero_value_date: str | None = None
+    pre_zero_end_value: float | None = None
+    pre_zero_pct_change: float | None = None
 
 
 @dataclass(frozen=True)
@@ -90,6 +92,8 @@ class BenchmarkComparison:
     beta_window_days: int = 60
     reason: str | None = None
     suggested_alt: str | None = None
+    zero_value_date: str | None = None
+    pre_zero_fund_return_pct: float | None = None
 
 
 @dataclass(frozen=True)
@@ -273,20 +277,35 @@ def summarize_series(points: list[TimePoint], *, months_span: float) -> PeriodMe
     peak_v, peak_d, trough_v, trough_d, max_dd, monthly_rets, zero_dt = (
         _compute_drawdown_and_monthly(ordered)
     )
-    return PeriodMetricSummary(
-        start_value=start_val,
-        end_value=end_val,
-        pct_change=pct,
-        monthly_avg_pct=monthly_avg_pct,
-        monthly_avg_abs=monthly_avg_abs,
-        sparkline_values=_downsample([p.value for p in ordered]),
-        peak_value=peak_v,
-        peak_date=peak_d,
-        trough_value=trough_v,
-        trough_date=trough_d,
-        max_drawdown_pct=max_dd,
-        monthly_returns=monthly_rets,
-        zero_value_date=zero_dt,
+    pre_zero_end: float | None = None
+    pre_zero_pct: float | None = None
+    if zero_dt is not None:
+        positives = [p for p in ordered if p.value > 0]
+        if positives:
+            pre_zero_end = positives[-1].value
+            if start_val > 0:
+                pre_zero_pct = ((pre_zero_end - start_val) / start_val) * 100.0
+        # Avoid presenting a post-halt/liquidation `0.0` print as a definitive -100% loss.
+        pct = None
+        monthly_avg_pct = None
+    return (
+        PeriodMetricSummary(
+            start_value=start_val,
+            end_value=end_val,
+            pct_change=pct,
+            monthly_avg_pct=monthly_avg_pct,
+            monthly_avg_abs=monthly_avg_abs,
+            sparkline_values=_downsample([p.value for p in ordered]),
+            peak_value=peak_v,
+            peak_date=peak_d,
+            trough_value=trough_v,
+            trough_date=trough_d,
+            max_drawdown_pct=max_dd,
+            monthly_returns=monthly_rets,
+            zero_value_date=zero_dt,
+            pre_zero_end_value=pre_zero_end,
+            pre_zero_pct_change=pre_zero_pct,
+        )
     )
 
 
@@ -341,7 +360,7 @@ def _daily_returns(points: list[TimePoint]) -> list[tuple[str, float]]:
     ordered = _clean_sorted(points)
     out: list[tuple[str, float]] = []
     for prev_p, curr_p in zip(ordered, ordered[1:], strict=False):
-        if prev_p.value > 0:
+        if prev_p.value > 0 and curr_p.value > 0:
             out.append((curr_p.effective_date, (curr_p.value / prev_p.value) - 1.0))
     return out
 
@@ -447,11 +466,32 @@ def compare_benchmark(
     x0, y0 = _align_returns(fund_rets, idx_rets, lag_days=0)
     x1, y1 = _align_returns(fund_rets, idx_rets, lag_days=default_lag)
 
-    fund_pct = (
-        ((clean_nav[-1].value - clean_nav[0].value) / clean_nav[0].value) * 100.0
-        if clean_nav[0].value > 0
-        else None
-    )
+    positives_nav = [p for p in clean_nav if p.value > 0]
+    zero_after_peak: str | None = None
+    if positives_nav:
+        peak_nav = max(positives_nav, key=lambda p: p.value)
+        zero_after_peak = next(
+            (
+                p.effective_date
+                for p in clean_nav
+                if p.effective_date > peak_nav.effective_date and p.value <= 0
+            ),
+            None,
+        )
+
+    pre_zero_fund_pct: float | None = None
+    if zero_after_peak is not None:
+        if clean_nav[0].value > 0 and positives_nav:
+            pre_zero_fund_pct = (
+                (positives_nav[-1].value - clean_nav[0].value) / clean_nav[0].value
+            ) * 100.0
+        fund_pct = None
+    else:
+        fund_pct = (
+            ((clean_nav[-1].value - clean_nav[0].value) / clean_nav[0].value) * 100.0
+            if clean_nav[0].value > 0
+            else None
+        )
     idx_pct = (
         ((clean_idx[-1].value - clean_idx[0].value) / clean_idx[0].value) * 100.0
         if clean_idx[0].value > 0
@@ -472,6 +512,8 @@ def compare_benchmark(
         corr_lag1=_safe_corr(x1, y1),
         rolling_beta=_safe_beta(x1, y1, window_days=beta_window_days),
         beta_window_days=min(beta_window_days, len(x1)),
+        zero_value_date=zero_after_peak,
+        pre_zero_fund_return_pct=pre_zero_fund_pct,
     )
 
 

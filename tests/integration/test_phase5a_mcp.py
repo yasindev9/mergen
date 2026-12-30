@@ -1,4 +1,4 @@
-"""Integration tests for Phase 5A: two-mode MCP server (11 read-only + 4 opt-in write tools)."""
+"""Integration tests for Phase 5A: two-mode MCP server (14 read-only + 4 opt-in write tools)."""
 
 from __future__ import annotations
 
@@ -41,6 +41,9 @@ _EXPECTED_READ_TOOLS = {
     "find_co_occurrences",
     "get_metrics",
     "compare_funds",
+    "get_market_snapshot",
+    "get_holdings",
+    "get_series",
     "get_evidence",
     "list_review_items",
 }
@@ -109,6 +112,15 @@ def _seed_mcp_workspace(tmp_path: Path) -> tuple[Path, str]:
             created_from_raw_id=raw.id,
             created_at=_NOW,
         )
+        c_us = Entity.create(
+            entity_type="company",
+            canonical_name="EXAMPLE GLOBAL CORP",
+            primary_code="EXGL",
+            unique_key="US0000000019",
+            country="US",
+            created_from_raw_id=raw.id,
+            created_at=_NOW,
+        )
         c1_dup = Entity.create(
             entity_type="company",
             canonical_name="ÖRNEK TEKNOLOJİ ANONİM ŞİRKETİ",
@@ -117,26 +129,27 @@ def _seed_mcp_workspace(tmp_path: Path) -> tuple[Path, str]:
             created_from_raw_id=raw.id,
             created_at=_NOW,
         )
-        for ent in (f1, f2, c1, c1_dup):
+        for ent in (f1, f2, c1, c_us, c1_dup):
             ent_repo.upsert(ent)
-        ent_repo.add_alias(
-            EntityAlias.create(
-                source_entity_id=c1.id,
-                canonical_entity_id=c1.id,
-                alias_text="TRE000100001",
-                match_method="exact_code",
-                match_score=1.0,
-                created_at=_NOW,
+        for owner, code in ((c1, "TRE000100001"), (c_us, "US0000000019")):
+            ent_repo.add_alias(
+                EntityAlias.create(
+                    source_entity_id=owner.id,
+                    canonical_entity_id=owner.id,
+                    alias_text=code,
+                    match_method="exact_code",
+                    match_score=1.0,
+                    created_at=_NOW,
+                )
             )
-        )
 
         # Two snapshots (2026-10-31 and 2026-11-30) so diff_snapshots works.
         obs_items: list[Observation] = []
         for snap_d, w1, w2 in (("2026-10-31", 40.0, 20.0), ("2026-11-30", 55.0, 25.0)):
-            for f, w in ((f1, w1), (f2, w2)):
+            for f, comp, w in ((f1, c1, w1), (f2, c1, w2), (f1, c_us, 10.0)):
                 ed = Edge.create(
                     src_entity_id=f.id,
-                    dst_entity_id=c1.id,
+                    dst_entity_id=comp.id,
                     relation_type="HOLDS",
                     valid_from=snap_d,
                     published_at=snap_d,
@@ -157,7 +170,7 @@ def _seed_mcp_workspace(tmp_path: Path) -> tuple[Path, str]:
                         published_at=snap_d,
                         fetched_at=_NOW,
                         raw_record_id=raw.id,
-                        source_record_id=f"{f.primary_code}:w:{snap_d}",
+                        source_record_id=f"{f.primary_code}:{comp.primary_code}:w:{snap_d}",
                     )
                 )
 
@@ -259,7 +272,7 @@ def test_default_read_only_mcp_registers_11_tools_and_answers_all(tmp_path: Path
     assert names == _EXPECTED_READ_TOOLS
     assert not (names & _EXPECTED_WRITE_TOOLS)
 
-    # All 11 tools return standardized envelopes with mode == "read_only".
+    # All 14 tools return standardized envelopes with mode == "read_only".
     ws_st = _call(server, "get_workspace_status")
     assert ws_st["status"] == "ok"
     assert ws_st["meta"]["mode"] == "read_only"
@@ -278,30 +291,83 @@ def test_default_read_only_mcp_registers_11_tools_and_answers_all(tmp_path: Path
     assert len(tl["data"]["events"]) == 1
     assert evd_id in tl["data"]["events"][0]["evidence_ids"]
 
+    tl_m = _call(server, "get_entity_timeline", {"entity": "ORNT", "include_mentioned": True})
+    assert tl_m["status"] == "ok"
+    assert tl_m["data"]["events"][0]["match_source"] == "primary"
+
     conn_res = _call(server, "trace_connections", {"entity": "MF1", "target_entity": "ORNT"})
     assert conn_res["status"] == "ok"
     assert conn_res["data"]["path_found"] is True
+
+    # Two monthly active HOLDS edges per holding collapse to 2 deduplicated edges by default.
+    nbr_dedup = _call(server, "trace_connections", {"entity": "MF1", "max_depth": 1})
+    assert nbr_dedup["status"] == "ok"
+    assert len(nbr_dedup["data"]["edges"]) == 2
+    nbr_raw = _call(
+        server, "trace_connections", {"entity": "MF1", "max_depth": 1, "deduplicate": False}
+    )
+    assert len(nbr_raw["data"]["edges"]) == 4
 
     diff = _call(server, "diff_snapshots", {"fund_code": "MF1"})
     assert diff["status"] == "ok"
     assert diff["data"]["from_date"] == "2026-10-31"
     assert diff["data"]["to_date"] == "2026-11-30"
+    isins = {ch["ticker"]: ch["isin"] for ch in diff["data"]["changes"]}
+    assert isins["ORNT"] == "TRE000100001"
+    assert isins["EXGL"] == "US0000000019"
 
     co = _call(server, "find_co_occurrences", {"fund_code": "MF1"})
     assert co["status"] == "ok"
 
-    met = _call(server, "get_metrics", {"fund_code": "MF1", "include_event_chains": True})
+    met_no_chain = _call(
+        server,
+        "get_metrics",
+        {"fund_code": "MF1", "include_event_chains": False, "include_diffs": False},
+    )
+    assert met_no_chain["status"] == "ok"
+    assert "event_chains" not in met_no_chain["data"]
+    assert "monthly_diffs" not in met_no_chain["data"]
+    assert met_no_chain["data"]["sources"] == {}
+
+    met = _call(
+        server, "get_metrics", {"fund_code": "MF1", "include_event_chains": True, "max_chains": 1}
+    )
     assert met["status"] == "ok"
     assert met["data"]["fund_code"] == "MF1"
     assert met["data"]["metrics_saved"] == 0  # strictly read-only!
+    assert len(met["data"]["event_chains"]) == 1
+
+    met_missing = _call(server, "get_metrics", {"fund_code": "NOPE"})
+    assert met_missing["status"] == "not_found"
+    assert "list_funds" in str(met_missing["suggested_alternative"])
+
+    mkt = _call(server, "get_market_snapshot")
+    assert mkt["status"] == "ok"
+
+    hld = _call(server, "get_holdings", {"fund_code": "MF1"})
+    assert hld["status"] == "ok"
+    assert hld["data"]["snapshot_date"] == "2026-11-30"
+    assert hld["data"]["holdings"][0]["isin"] == "TRE000100001"
+
+    ser = _call(server, "get_series", {"entity": "MF1", "metric_name": "nav_price", "limit": 5})
+    assert ser["status"] == "ok"
+    assert len(ser["data"]["points"]) == 5
 
     cmp_res = _call(server, "compare_funds", {"left_fund": "MF1", "right_fund": "MF2"})
     assert cmp_res["status"] == "ok"
     assert cmp_res["data"]["shared_count"] == 1
 
-    evd_res = _call(server, "get_evidence", {"query": "sermaye artırımı"})
+    evd_res = _call(
+        server,
+        "get_evidence",
+        {"query": "sermaye artırımı", "as_of": "2026-11-15", "adapter_id": "tr_kap_oda"},
+    )
     assert evd_res["status"] == "ok"
     assert evd_res["data"][0]["id"] == evd_id
+    evd_old = _call(
+        server, "get_evidence", {"query": "sermaye artırımı", "as_of": "2026-11-01"}
+    )
+    assert evd_old["status"] == "not_found"
 
     rev = _call(server, "list_review_items", {"status": "all", "include_aliases": True})
     assert rev["status"] == "ok"

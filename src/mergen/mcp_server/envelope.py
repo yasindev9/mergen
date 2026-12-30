@@ -85,7 +85,7 @@ def error_envelope(
         )
     if isinstance(exc, EngineError):
         msg = exc.message
-        status: EnvelopeStatus = "not_found" if "bulunamadı" in msg.lower() else "error"
+        status: EnvelopeStatus = "not_found" if exc.code == "not_found" else "error"
         return build_envelope(
             status,
             reason=f"[{exc.code}] {msg}",
