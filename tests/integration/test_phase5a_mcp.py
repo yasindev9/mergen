@@ -49,6 +49,7 @@ _EXPECTED_READ_TOOLS = {
 }
 _EXPECTED_WRITE_TOOLS = {
     "sync_fund",
+    "sync_market",
     "parse_workspace",
     "import_file_drop",
     "manage_review",
@@ -398,6 +399,21 @@ def test_opt_in_allow_write_mcp_enforces_bounds_and_never_exposes_clear(tmp_path
         {"fund_code": "MF1", "adapters": ["evil_scraper"]},
     )
     assert bad_adapter["status"] == "error"
+
+    # sync_market enforces <= 366 days and rejects fund-specific adapters.
+    mkt_too_long = _call(
+        server,
+        "sync_market",
+        {"since": "2024-01-01", "until": "2026-12-01"},
+    )
+    assert mkt_too_long["status"] == "error"
+    assert "366" in str(mkt_too_long["reason"])
+    mkt_bad_adapter = _call(
+        server,
+        "sync_market",
+        {"adapters": ["tr_tefas"]},
+    )
+    assert mkt_bad_adapter["status"] == "error"
 
     # import_file_drop blocks path traversal.
     bad_drop = _call(server, "import_file_drop", {"adapter_id": "../escape"})

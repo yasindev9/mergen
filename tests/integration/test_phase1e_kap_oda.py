@@ -181,7 +181,7 @@ def test_isin_dedup_skip_existing_and_two_wave_kap_oda(
     assert sync_1.overall_status == "ok"
     assert [r.adapter_id for r in sync_1.results] == ["tr_kap", "tr_kap_oda"]
     assert ocr_calls["count"] == 2
-    assert sync_1.results[1].inserted == 2
+    assert sync_1.results[1].inserted == 3  # 2 ODA disclosures + 1 official bist_dir record
     assert any("OCR" in line or "PDF" in line for line in progress_lines)
 
     # Second sync must skip both PDR PDFs (no re-OCR!) and both ODA disclosures.
@@ -198,7 +198,7 @@ def test_isin_dedup_skip_existing_and_two_wave_kap_oda(
     assert sync_2.results[1].inserted == 0
 
     parse_res = run_parse(paths, adapter_ids=["tr_kap", "tr_kap_oda"])
-    assert parse_res.parsed == 4
+    assert parse_res.parsed == 5  # 2 PDR + 2 ODA + 1 bist_dir
     assert parse_res.rejected == 0
 
     ro = open_readonly_connection(paths.db_path)

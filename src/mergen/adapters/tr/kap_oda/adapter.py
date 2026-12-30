@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections.abc import Callable, Iterator
@@ -198,6 +199,30 @@ class KapOdaAdapter:
                     on_progress("[tr_kap_oda] Eşleşen KAP şirket OID'si bulunamadı.")
                 return
 
+            # Save official KAP company titles from `bist-sirketler` once per target set
+            # so BIST issuers with zero ODA disclosures still upgrade out of PDF cell drift.
+            dir_targets = sorted(resolved_by_oid.values(), key=lambda m: (m["isin"], m["ticker"]))
+            dir_hash = hashlib.sha256(
+                json.dumps(dir_targets, ensure_ascii=False, sort_keys=True).encode("utf-8")
+            ).hexdigest()[:16]
+            dir_rec_id = f"bist_dir:{dir_hash}"
+            if dir_rec_id not in seen_existing:
+                yield RawRecord.create(
+                    adapter_id=self.manifest.id,
+                    slot="disclosure",
+                    source_record_id=dir_rec_id,
+                    source_url=DIRECTORY_URL,
+                    payload_format="json",
+                    payload=json.dumps(
+                        {"kind": "bist_directory", "targets": dir_targets},
+                        ensure_ascii=False,
+                        sort_keys=True,
+                    ),
+                    effective_date=until.isoformat(),
+                    published_at=until.isoformat(),
+                    fetched_at=ts,
+                )
+
             batches = [oids[i : i + _BATCH_SIZE] for i in range(0, len(oids), _BATCH_SIZE)]
             total_batches = len(batches)
             emitted_indices: set[int] = set()
@@ -266,6 +291,31 @@ class KapOdaAdapter:
             envelope: dict[str, Any] = json.loads(raw.payload)
         except json.JSONDecodeError as exc:
             raise RecordValidationError(f"KAP ÖDA ham JSON bozuk: {exc}") from exc
+
+        if envelope.get("kind") == "bist_directory":
+            dir_targets = envelope.get("targets") or []
+            batch = ParsedBatch()
+            for target in dir_targets:
+                if not isinstance(target, dict):
+                    continue
+                isin = str(target.get("isin") or "").strip().upper()
+                ticker = str(target.get("ticker") or "").strip().upper()
+                title = str(target.get("title") or "").strip()
+                if not isin or not ticker or not title:
+                    continue
+                batch.entities.append(
+                    Entity.create(
+                        entity_type="company",
+                        canonical_name=title,
+                        primary_code=ticker,
+                        unique_key=isin,
+                        created_from_raw_id=raw.id,
+                        created_at=raw.fetched_at,
+                    )
+                )
+            if not batch.entities:
+                return ParsedBatch(skipped_reason="empty_directory")
+            return batch
 
         item = envelope.get("item")
         targets = envelope.get("targets") or []

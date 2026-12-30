@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
@@ -22,11 +22,12 @@ from mergen.pipeline import (
 )
 
 _ALLOWED_ADAPTERS = frozenset({"tr_tefas", "tr_evds", "tr_spk", "tr_kap", "tr_kap_oda"})
+_MARKET_ADAPTERS = frozenset({"tr_evds", "tr_spk"})
 _MAX_SYNC_DAYS = 366
 
 
 def register_write_tools(server: MCPServer[Any], paths: WorkspacePaths) -> None:
-    """Register the 4 explicitly opted-in, strictly bounded workflow tools.
+    """Register the 5 explicitly opted-in, strictly bounded workflow tools.
 
     Destructive full-database wipes (`clear`) are NEVER exposed over MCP.
     """
@@ -117,6 +118,81 @@ def register_write_tools(server: MCPServer[Any], paths: WorkspacePaths) -> None:
             )
         except Exception as exc:
             return error_envelope(exc, mode="allow_write", method="sync_fund")
+
+    @server.tool(
+        name="sync_market",
+        description=(
+            "[OPT-IN WRITE / NETWORK] Refresh fund-independent public adapters (`tr_evds` "
+            "and/or `tr_spk`) into `raw_records` without needing a fund code (MCP equivalent "
+            "of `mergen market --sync`). Strictly bounded to <= 366 days per call and "
+            "respects `rate_limit_rps`; call `parse_workspace` afterwards."
+        ),
+        annotations=ToolAnnotations(
+            read_only_hint=False,
+            destructive_hint=False,
+            idempotent_hint=True,
+            open_world_hint=True,
+        ),
+    )
+    def sync_market(
+        since: str | None = None,
+        until: str | None = None,
+        adapters: list[str] | None = None,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        try:
+            until_d = date.fromisoformat(until) if until else date.today()
+            since_d = parse_since_arg(since) if since else (until_d - timedelta(days=14))
+            if since_d > until_d:
+                return build_envelope(
+                    "error",
+                    reason=f"`since` ({since_d}) must be <= `until` ({until_d}).",
+                    mode="allow_write",
+                    method="sync_market",
+                )
+            if (until_d - since_d).days > _MAX_SYNC_DAYS:
+                return build_envelope(
+                    "error",
+                    reason=(
+                        f"MCP market sync is capped at {_MAX_SYNC_DAYS} days per call "
+                        f"(requested {(until_d - since_d).days} days)."
+                    ),
+                    suggested_cli_command=f"mergen sync {since_d.isoformat()}",
+                    mode="allow_write",
+                    method="sync_market",
+                )
+            chosen_adapters = ["tr_evds", "tr_spk"]
+            if adapters:
+                bad = [a for a in adapters if a not in _MARKET_ADAPTERS]
+                if bad:
+                    return build_envelope(
+                        "error",
+                        reason=(
+                            f"Unsupported market adapter IDs: {bad}. "
+                            f"Allowed: {sorted(_MARKET_ADAPTERS)}."
+                        ),
+                        mode="allow_write",
+                        method="sync_market",
+                    )
+                chosen_adapters = list(adapters)
+
+            summary = run_sync(
+                paths,
+                since=since_d,
+                until=until_d,
+                fund_code=None,
+                adapter_ids=chosen_adapters,
+                dry_run=dry_run,
+            )
+            return build_envelope(
+                "ok" if summary.overall_status != "degraded" else "skipped",
+                summary,
+                window=f"{summary.since.isoformat()}..{summary.until.isoformat()}",
+                method="sync_market",
+                mode="allow_write",
+            )
+        except Exception as exc:
+            return error_envelope(exc, mode="allow_write", method="sync_market")
 
     @server.tool(
         name="parse_workspace",
