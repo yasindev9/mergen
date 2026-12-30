@@ -187,7 +187,23 @@ def _format_holding_label(ticker: str, name: str, isin: str | None) -> tuple[str
 
 
 def _short_ticker_chip(ticker: str, isin: str | None) -> str:
-    """Short readable token for monthly `Giren (+)` / `Çıkan (-)` lists."""
+    """Short readable token for monthly `Giren (+)` / `Çıkan (-)` and mover lists."""
+    t_up = ticker.strip().upper()
+    code_key = (isin or t_up).strip().upper()
+    m = _TR_MATURITY_RE.match(code_key)
+    if m:
+        dd, mm, yy = m.group(1), m.group(2), m.group(3)
+        suffix = f" {mm}/{yy}" if 1 <= int(dd) <= 31 and 1 <= int(mm) <= 12 else ""
+        if code_key.startswith("TRT"):
+            return f"DİBS{suffix}"
+        if code_key.startswith("TRD"):
+            return f"Kira{suffix}"
+        if code_key.startswith("TRF"):
+            return f"F.Bono{suffix}"
+        if code_key.startswith("TRS"):
+            return f"Ö.Tahvil{suffix}"
+        if code_key.startswith("TRB"):
+            return f"Bono{suffix}"
     code, _ = _format_holding_label(ticker, ticker, isin)
     return code
 
@@ -681,7 +697,7 @@ def render_rich(
                     "decreased": "[yellow]AZALDI[/yellow]",
                 }
                 for c in movers:
-                    c_lbl, _ = _format_holding_label(c.ticker, c.ticker, c.isin)
+                    c_lbl = _short_ticker_chip(c.ticker, c.isin)
                     p_str = f"%{c.prev_weight_pct:.2f}" if c.prev_weight_pct is not None else "—"
                     c_str = f"%{c.curr_weight_pct:.2f}" if c.curr_weight_pct is not None else "—"
                     col = "green" if c.delta_pts > 0 else "red"

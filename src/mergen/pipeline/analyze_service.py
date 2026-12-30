@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 import tomllib
 from dataclasses import asdict, dataclass, field
@@ -51,6 +52,7 @@ from mergen.storage import (
 # Turkish equity ISINs start with TRE/TRA; exclude debt/sukuk (TRD/TRS), gov/fin bonds
 # (TRT/TRF/TRB), RE certificates (TRN), and investment funds (TRY).
 _NON_EQUITY_ISIN_PREFIXES = ("TRT", "TRF", "TRB", "TRD", "TRN", "TRS", "TRY")
+_REAL_ISIN_RE = re.compile(r"^[A-Z]{2}[A-Z0-9]{9}[0-9O]$")
 
 
 @dataclass(frozen=True)
@@ -931,7 +933,15 @@ def run_analyze(
                 isin=isin,
                 weight_pct=float(r["value_num"]),
             )
-            is_non_equity = bool(isin and isin.startswith(_NON_EQUITY_ISIN_PREFIXES))
+            isin_up = isin.strip().upper() if isin else ""
+            # Exclude synthetic deposit/metal codes (e.g. `3AYAKADARVD-`, `SGOLD995`, `ALTIN.S1`)
+            # and non-equity ISINs so they never trigger unrelated bank/issuer SPK matches.
+            is_non_equity = (
+                not isin_up
+                or not _REAL_ISIN_RE.match(isin_up)
+                or isin_up.startswith(_NON_EQUITY_ISIN_PREFIXES)
+                or ticker.strip().upper().startswith("3AYAKADARVD")
+            )
             if not is_non_equity and eid not in company_meta:
                 company_meta[eid] = ChainTarget(
                     entity_id=eid,
@@ -1320,17 +1330,24 @@ def _build_highlights(
                 f"Birim pay fiyatı dönemde %{metrics.nav.pct_change:+.2f} değişti{extra}."
             )
 
-    # 1b) Peak-to-trough drawdown (plain investor risk context)
-    if (
-        metrics.nav.peak_value is not None
-        and metrics.nav.peak_date is not None
-        and metrics.nav.max_drawdown_pct is not None
-        and metrics.nav.max_drawdown_pct <= -1.0
-    ):
-        bullets.append(
-            f"Dönem zirvesi {metrics.nav.peak_value:,.4f} TL ({metrics.nav.peak_date}); "
-            f"zirveden görülen en sert düşüş %{metrics.nav.max_drawdown_pct:.2f}."
-        )
+    # 1b) Peak-to-trough drawdown (plain investor risk context + explicit post-peak 0 TL note)
+    if metrics.nav.peak_value is not None and metrics.nav.peak_date is not None:
+        if metrics.nav.zero_value_date is not None:
+            dd_txt = (
+                f"sıfır öncesi en sert düşüş %{metrics.nav.max_drawdown_pct:.2f}; "
+                if metrics.nav.max_drawdown_pct is not None
+                else ""
+            )
+            bullets.append(
+                f"Dönem zirvesi {metrics.nav.peak_value:,.4f} TL ({metrics.nav.peak_date}); "
+                f"{metrics.nav.zero_value_date} itibarıyla birim fiyat 0 TL görünüyor "
+                f"({dd_txt}işlem durdurma, tasfiye veya eksik veri olabilir)."
+            )
+        elif metrics.nav.max_drawdown_pct is not None and metrics.nav.max_drawdown_pct <= -1.0:
+            bullets.append(
+                f"Dönem zirvesi {metrics.nav.peak_value:,.4f} TL ({metrics.nav.peak_date}); "
+                f"zirveden görülen en sert düşüş %{metrics.nav.max_drawdown_pct:.2f}."
+            )
 
     # 2) Fund size vs net cash flow
     if metrics.aum.pct_change is not None and metrics.net_flow.status == "ok":

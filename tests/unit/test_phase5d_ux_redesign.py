@@ -19,7 +19,7 @@ from mergen.analysis.fund_metrics import (
 from mergen.analysis.ml_anomaly import MlAnomalyPoint, MlAnomalyReport
 from mergen.analysis.windows import DateWindow
 from mergen.cli import app as cli_mod
-from mergen.cli.render_analyze import _format_holding_label, render_rich
+from mergen.cli.render_analyze import _format_holding_label, _short_ticker_chip, render_rich
 from mergen.pipeline.analyze_service import (
     AnalyzeReport,
     HoldingSnapshotItem,
@@ -43,6 +43,18 @@ def test_drawdown_peak_trough_and_monthly_returns() -> None:
     assert round(s.monthly_returns[0].return_pct, 1) == 10.0
     assert round(s.monthly_returns[1].return_pct, 1) == -12.7
     assert round(s.monthly_returns[2].return_pct, 1) == 10.0
+    assert s.zero_value_date is None
+
+    halted = summarize_series(
+        [
+            TimePoint("2026-09-15", 100.0),
+            TimePoint("2026-09-16", 98.4),
+            TimePoint("2026-09-17", 0.0),
+        ],
+        months_span=1.0,
+    )
+    assert halted.peak_date == "2026-09-15"
+    assert halted.zero_value_date == "2026-09-17"
 
 
 def test_spk_badge_and_critical_vs_routine_filtering() -> None:
@@ -102,6 +114,9 @@ def test_holding_labels_translate_opaque_codes() -> None:
     assert c4 == "Katılma" and "Katılma Hesabı" in d4
     c5, d5 = _format_holding_label("MSFT", "MICROSOFT CORP", "US5949181045")
     assert c5 == "MSFT" and "MICROSOFT" in d5
+    assert _short_ticker_chip("03073", "TRT030730T12") == "DİBS 07/30"
+    assert _short_ticker_chip("18082", "TRD180827T17") == "Kira 08/27"
+    assert _short_ticker_chip("SGOLD995", "SGOLD995") == "Altın"
 
 
 def test_render_rich_hides_ml_jargon_and_keeps_sources_and_info_points() -> None:

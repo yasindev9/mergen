@@ -58,6 +58,7 @@ class PeriodMetricSummary:
     trough_date: str | None = None
     max_drawdown_pct: float | None = None
     monthly_returns: tuple[MonthlyReturn, ...] = ()
+    zero_value_date: str | None = None
 
 
 @dataclass(frozen=True)
@@ -209,12 +210,21 @@ def _compute_drawdown_and_monthly(
     str | None,
     float | None,
     tuple[MonthlyReturn, ...],
+    str | None,
 ]:
     positives = [p for p in ordered if p.value > 0]
     if not positives:
-        return None, None, None, None, None, ()
+        return None, None, None, None, None, (), None
     peak_pt = max(positives, key=lambda p: p.value)
     trough_pt = min(positives, key=lambda p: p.value)
+    zero_after_peak = next(
+        (
+            p.effective_date
+            for p in ordered
+            if p.effective_date > peak_pt.effective_date and p.value <= 0
+        ),
+        None,
+    )
 
     running_peak = positives[0].value
     max_dd = 0.0
@@ -246,6 +256,7 @@ def _compute_drawdown_and_monthly(
         trough_pt.effective_date,
         max_dd,
         tuple(monthly),
+        zero_after_peak,
     )
 
 
@@ -259,8 +270,8 @@ def summarize_series(points: list[TimePoint], *, months_span: float) -> PeriodMe
     pct = ((end_val - start_val) / start_val * 100.0) if start_val > 0 else None
     monthly_avg_pct = (pct / months_span) if (pct is not None and months_span >= 0.2) else None
     monthly_avg_abs = ((end_val - start_val) / months_span) if months_span >= 0.2 else None
-    peak_v, peak_d, trough_v, trough_d, max_dd, monthly_rets = _compute_drawdown_and_monthly(
-        ordered
+    peak_v, peak_d, trough_v, trough_d, max_dd, monthly_rets, zero_dt = (
+        _compute_drawdown_and_monthly(ordered)
     )
     return PeriodMetricSummary(
         start_value=start_val,
@@ -275,6 +286,7 @@ def summarize_series(points: list[TimePoint], *, months_span: float) -> PeriodMe
         trough_date=trough_d,
         max_drawdown_pct=max_dd,
         monthly_returns=monthly_rets,
+        zero_value_date=zero_dt,
     )
 
 
