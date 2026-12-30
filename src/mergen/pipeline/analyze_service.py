@@ -36,6 +36,12 @@ from mergen.analysis import (
     diff_all_snapshots,
     resolve_window,
 )
+from mergen.analysis.cost_tax import (
+    FundCostContext,
+    compute_cpi_period_return,
+    compute_real_return_pct,
+    resolve_stopaj_reference,
+)
 from mergen.config import WorkspacePaths
 from mergen.domain.errors import ConfigError, NotFoundError
 from mergen.domain.ids import deterministic_id
@@ -220,6 +226,7 @@ class AnalyzeReport:
     ml_anomaly: MlAnomalyReport | None = None
     top_holdings: tuple[HoldingSnapshotItem, ...] = ()
     latest_pdr_date: str | None = None
+    cost_context: FundCostContext | None = None
 
 
 def _load_analysis_config(config_path: Path) -> dict[str, float]:
@@ -1186,6 +1193,16 @@ def run_analyze(
             random_state=int(cfg["ml_random_state"]),
         )
 
+        cost_context = _build_cost_context(
+            ro,
+            fund_id=fund.id,
+            fund_name=fund.canonical_name,
+            profile_key=metrics.profile.profile_key,
+            nav_pct_change=metrics.nav.pct_change,
+            window_start=resolved_window.start_iso,
+            window_end=resolved_window.end_iso,
+            as_of_iso=resolved_window.as_of_iso,
+        )
         highlights = _build_highlights(
             fund_code=fund_code,
             metrics=metrics,
@@ -1219,11 +1236,97 @@ def run_analyze(
         ml_anomaly=ml_report,
         top_holdings=top_holdings,
         latest_pdr_date=latest_pdr_date,
+        cost_context=cost_context,
     )
     if save_metrics:
         saved = _persist_derived_metrics(paths, report)
         report = AnalyzeReport(**{**report.__dict__, "metrics_saved": saved})
     return report
+
+
+def _build_cost_context(
+    conn: Any,
+    *,
+    fund_id: str,
+    fund_name: str,
+    profile_key: str,
+    nav_pct_change: float | None,
+    window_start: str,
+    window_end: str,
+    as_of_iso: str,
+) -> FundCostContext:
+    fee_annual: float | None = None
+    fee_daily: float | None = None
+    fee_url: str | None = None
+    official_bm: str | None = None
+
+    fee_rows = conn.execute(
+        """
+        SELECT o.metric_name, o.value_num, evi.source_url, evi.raw_excerpt
+        FROM observations o
+        LEFT JOIN record_evidence re
+          ON re.record_type = 'observation' AND re.record_id = o.id
+        LEFT JOIN evidence evi ON evi.id = re.evidence_id
+        WHERE o.subject_type = 'entity' AND o.subject_id = ?
+          AND o.metric_name IN ('mgmt_fee_annual_pct', 'mgmt_fee_daily_pct')
+          AND o.published_at <= ?
+        ORDER BY o.effective_date DESC, o.published_at DESC
+        """,
+        (fund_id, as_of_iso),
+    ).fetchall()
+    for r in fee_rows:
+        mname = str(r["metric_name"])
+        if mname == "mgmt_fee_annual_pct" and fee_annual is None:
+            fee_annual = float(r["value_num"])
+        elif mname == "mgmt_fee_daily_pct" and fee_daily is None:
+            fee_daily = float(r["value_num"])
+        if fee_url is None and r["source_url"]:
+            fee_url = str(r["source_url"])
+        if official_bm is None and r["raw_excerpt"]:
+            ex = str(r["raw_excerpt"])
+            if "resmi ölçüt:" in ex:
+                official_bm = ex.split("resmi ölçüt:", 1)[1].strip()
+
+    cpi_code = "TP.TUKFIY2025.GENEL"
+    cpi_rows = conn.execute(
+        """
+        SELECT o.effective_date, o.value_num
+        FROM observations o
+        JOIN entities e ON e.id = o.subject_id
+        WHERE o.subject_type = 'entity'
+          AND e.primary_code = ?
+          AND o.metric_name = 'cpi_index'
+          AND o.published_at <= ?
+        ORDER BY o.effective_date ASC
+        """,
+        (cpi_code, as_of_iso),
+    ).fetchall()
+    cpi_pts = [TimePoint(str(r["effective_date"]), float(r["value_num"])) for r in cpi_rows]
+    cpi_from, cpi_to, cpi_pct = compute_cpi_period_return(
+        cpi_pts, start_date=window_start, end_date=window_end
+    )
+    real_pct = (
+        compute_real_return_pct(nav_pct_change, cpi_pct)
+        if (nav_pct_change is not None and cpi_pct is not None)
+        else None
+    )
+    stopaj = resolve_stopaj_reference(
+        fund_name=fund_name,
+        profile_key=profile_key,
+    )
+    return FundCostContext(
+        mgmt_fee_annual_pct=fee_annual,
+        mgmt_fee_daily_pct=fee_daily,
+        official_benchmark=official_bm,
+        fee_source_url=fee_url,
+        stopaj=stopaj,
+        cpi_series_code=cpi_code if cpi_pct is not None else None,
+        cpi_from_date=cpi_from,
+        cpi_to_date=cpi_to,
+        cpi_period_pct=cpi_pct,
+        real_return_pct=real_pct,
+        cost_note=stopaj.note_tr,
+    )
 
 
 def _fmt_short_tl(val: float) -> str:

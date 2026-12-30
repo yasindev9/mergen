@@ -28,6 +28,7 @@ _DISPLAY_ORDER = (
     "TP.DK.USD.A.YTL",
     "TP.DK.EUR.A.YTL",
     "TP.APIFON4",
+    "TP.TUKFIY2025.GENEL",
 )
 _FRIENDLY_LABELS: dict[str, str] = {
     "TP.MK.G.BILESIK": "BIST 100 Getiri",
@@ -43,6 +44,7 @@ _FRIENDLY_LABELS: dict[str, str] = {
     "TP.DK.USD.A.YTL": "TCMB USD/TRY",
     "TP.DK.EUR.A.YTL": "TCMB EUR/TRY",
     "TP.APIFON4": "TCMB AOFM (Faiz %)",
+    "TP.TUKFIY2025.GENEL": "TÜFE (2025=100, Aylık)",
 }
 
 
@@ -124,7 +126,7 @@ def get_market_snapshot(
                 SELECT effective_date, value_num, metric_name
                 FROM observations
                 WHERE subject_type = 'entity' AND subject_id = ?
-                  AND metric_name IN ('index_close', 'policy_rate_pct', 'fx_rate')
+                  AND metric_name IN ('index_close', 'policy_rate_pct', 'fx_rate', 'cpi_index')
                 ORDER BY effective_date DESC
                 LIMIT 2
                 """,

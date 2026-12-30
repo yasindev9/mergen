@@ -551,6 +551,25 @@ def render_rich(
                 for k, v in shown_mix
             ]
             console.print("  [bold]Varlık dağılımı:[/bold] " + "  ·  ".join(mix_parts))
+    cc = report.cost_context
+    if cc is not None:
+        cost_parts: list[str] = []
+        if cc.mgmt_fee_annual_pct is not None:
+            cost_parts.append(f"Yıllık yönetim ücreti %{cc.mgmt_fee_annual_pct:.2f}")
+        if cc.stopaj is not None:
+            cost_parts.append(f"Stopaj ref. %{cc.stopaj.rate_pct:g} ({cc.stopaj.decree_ref})")
+        if cc.cpi_period_pct is not None and cc.real_return_pct is not None:
+            r_col = "green" if cc.real_return_pct >= 0 else "red"
+            f_m = cc.cpi_from_date[:7] if cc.cpi_from_date else ""
+            t_m = cc.cpi_to_date[:7] if cc.cpi_to_date else ""
+            cost_parts.append(
+                f"TÜFE {cc.cpi_period_pct:+.1f}% ({f_m}→{t_m}) → "
+                f"Reel [{r_col}]{cc.real_return_pct:+.2f}%[/{r_col}]"
+            )
+        if cost_parts:
+            console.print("  [bold]Maliyet & Reel:[/bold] " + "  ·  ".join(cost_parts))
+        if cc.official_benchmark:
+            console.print(f"  [dim]Resmi ölçüt (KAP): {escape(cc.official_benchmark)}[/dim]")
     console.print()
 
     bm_rows = [bm for bm in report.metrics.benchmarks if bm.status == "ok"]
@@ -995,6 +1014,21 @@ def render_markdown(
             for mr in nav.monthly_returns
         )
         lines.extend(["", f"**Aylık getiri:** {m_txt}"])
+    cc = report.cost_context
+    if cc is not None:
+        md_cost: list[str] = []
+        if cc.mgmt_fee_annual_pct is not None:
+            md_cost.append(f"Yıllık yönetim ücreti `%{cc.mgmt_fee_annual_pct:.2f}`")
+        if cc.stopaj is not None:
+            md_cost.append(f"Stopaj ref. `%{cc.stopaj.rate_pct:g}` ({cc.stopaj.decree_ref})")
+        if cc.cpi_period_pct is not None and cc.real_return_pct is not None:
+            md_cost.append(
+                f"TÜFE `{cc.cpi_period_pct:+.1f}%` → Reel getiri `{cc.real_return_pct:+.2f}%`"
+            )
+        if md_cost:
+            lines.extend(["", "**Maliyet & Reel:** " + " · ".join(md_cost)])
+        if cc.official_benchmark:
+            lines.append(f"*(Resmi ölçüt KAP: {cc.official_benchmark})*")
 
     bm_rows = [bm for bm in report.metrics.benchmarks if bm.status == "ok"]
     if bm_rows:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import calendar
+import hashlib
 import json
 import re
 from collections.abc import Callable, Iterator
@@ -51,8 +52,78 @@ _DOWNLOAD_LINK_RE = re.compile(
 )
 
 
-def resolve_kap_fund_oid(client: PoliteHttpClient, fund_code: str) -> str:
-    """Resolve ANY Turkish fund code to its KAP `objId` via TEFAS `kapLink`."""
+_BENCHMARK_PAIR_RE = re.compile(
+    r'"karsilastirmaOlcutu"\s*:\s*"([^"]+)"[^{}]{0,220}?'
+    r'"karsilastirmaOlcutununOrani"\s*:\s*"?([0-9.,]+)"?'
+)
+
+
+def _parse_tr_pct_float(raw: str | None) -> float | None:
+    if raw is None:
+        return None
+    cleaned = raw.strip().replace(" ", "").replace("%", "")
+    if not cleaned:
+        return None
+    if "," in cleaned and "." in cleaned:
+        cleaned = cleaned.replace(".", "").replace(",", ".")
+    elif "," in cleaned:
+        cleaned = cleaned.replace(",", ".")
+    try:
+        val = float(cleaned)
+    except ValueError:
+        return None
+    return val if 0.0 <= val <= 100.0 else None
+
+
+def extract_kap_fund_meta(kap_html: str) -> dict[str, Any]:
+    """Extract management fees and official benchmark mix from KAP fund general page HTML."""
+    normalized = kap_html.replace('\\"', '"')
+
+    def _pick_num(*keys: str) -> float | None:
+        for key in keys:
+            m = re.search(rf'"{key}"\s*:\s*"?([0-9.,]+)"?', normalized)
+            if m:
+                parsed = _parse_tr_pct_float(m.group(1))
+                if parsed is not None:
+                    return parsed
+        return None
+
+    annual_fee = _pick_num(
+        "uygulananYonetimUcretiOranYillikYuzde",
+        "ictuzukteYerAlanYonetimUcretiOraniYillikYuzde",
+    )
+    daily_fee = _pick_num(
+        "uygulananYonetimUcretiOraniGunlukYuzde",
+        "ictuzukteYerAlanYonetimUcretiOraniGunlukYuzde",
+    )
+
+    benchmarks: list[str] = []
+    seen_bm: set[str] = set()
+    for m in _BENCHMARK_PAIR_RE.finditer(normalized):
+        name = " ".join(m.group(1).strip().rstrip(".").split())
+        pct = _parse_tr_pct_float(m.group(2))
+        if not name:
+            continue
+        label = f"%{pct:g} {name}" if pct is not None else name
+        if label not in seen_bm:
+            seen_bm.add(label)
+            benchmarks.append(label)
+
+    meta: dict[str, Any] = {}
+    if annual_fee is not None:
+        meta["mgmt_fee_annual_pct"] = annual_fee
+    if daily_fee is not None:
+        meta["mgmt_fee_daily_pct"] = daily_fee
+    if benchmarks:
+        meta["official_benchmark"] = " + ".join(benchmarks)
+    return meta
+
+
+def resolve_kap_fund_info(
+    client: PoliteHttpClient,
+    fund_code: str,
+) -> tuple[str, str, dict[str, Any]]:
+    """Resolve KAP `objId`, KAP page URL, and extracted fund fee/benchmark metadata."""
     code = fund_code.strip().upper()
     tefas_resp = client.get(TEFAS_DETAIL_URL.format(fund_code=code))
     tefas_html = tefas_resp.text.replace('\\"', '"')
@@ -69,7 +140,13 @@ def resolve_kap_fund_oid(client: PoliteHttpClient, fund_code: str) -> str:
         raise ConfigError(
             f"KAP fon sayfasında {code} için `objId` bulunamadı ({kap_url})."
         )
-    return oid_match.group(1)
+    return oid_match.group(1), kap_url, extract_kap_fund_meta(kap_html)
+
+
+def resolve_kap_fund_oid(client: PoliteHttpClient, fund_code: str) -> str:
+    """Resolve ANY Turkish fund code to its KAP `objId` via TEFAS `kapLink`."""
+    oid, _, _ = resolve_kap_fund_info(client, fund_code)
+    return oid
 
 
 def _rows_have_section_iii(rows: list[OcrRow]) -> bool:
@@ -152,7 +229,32 @@ class KapPdrAdapter:
         ) as client:
             if on_progress:
                 on_progress(f"[tr_kap] {code} KAP fundOid çözümleniyor...")
-            fund_oid = resolve_kap_fund_oid(client, code)
+            fund_oid, kap_url, fund_meta = resolve_kap_fund_info(client, code)
+            if fund_meta:
+                meta_json = json.dumps(fund_meta, ensure_ascii=False, sort_keys=True)
+                meta_hash = hashlib.sha256(meta_json.encode("utf-8")).hexdigest()[:12]
+                meta_rec_id = f"fund_meta:{code}:{meta_hash}"
+                if meta_rec_id not in seen_existing:
+                    yield RawRecord.create(
+                        adapter_id=self.manifest.id,
+                        slot="disclosure",
+                        source_record_id=meta_rec_id,
+                        source_url=kap_url,
+                        payload_format="json",
+                        payload=json.dumps(
+                            {
+                                "kind": "fund_meta",
+                                "fund_code": code,
+                                "effective_date": until_iso,
+                                **fund_meta,
+                            },
+                            ensure_ascii=False,
+                            sort_keys=True,
+                        ),
+                        effective_date=until_iso,
+                        published_at=until_iso,
+                        fetched_at=ts,
+                    )
             list_url = (
                 f"{BASE_URL}/tr/api/disclosure/filter/FILTERYFBF/"
                 f"{fund_oid}/{PDR_SUBJECT_OID}/{days}"
@@ -295,6 +397,55 @@ class KapPdrAdapter:
             data: dict[str, Any] = json.loads(raw.payload)
         except json.JSONDecodeError as exc:
             raise RecordValidationError(f"KAP PDR ham JSON bozuk: {exc}") from exc
+
+        if data.get("kind") == "fund_meta":
+            meta_code = str(data.get("fund_code") or "").strip().upper()
+            eff_d = str(data.get("effective_date") or raw.effective_date or raw.published_at or "")
+            if not meta_code or not eff_d:
+                raise RecordValidationError("KAP fund_meta kaydında fund_code/date eksik.")
+            fund_ent = Entity.create(
+                entity_type="fund",
+                canonical_name=meta_code,
+                primary_code=meta_code,
+                created_from_raw_id=raw.id,
+                created_at=raw.fetched_at,
+            )
+            excerpt_parts: list[str] = [f"{meta_code} KAP genel bilgi"]
+            if data.get("mgmt_fee_annual_pct") is not None:
+                excerpt_parts.append(f"yıllık yönetim ücreti: %{data['mgmt_fee_annual_pct']}")
+            if data.get("mgmt_fee_daily_pct") is not None:
+                excerpt_parts.append(f"günlük: %{data['mgmt_fee_daily_pct']}")
+            if data.get("official_benchmark"):
+                excerpt_parts.append(f"resmi ölçüt: {data['official_benchmark']}")
+            meta_evd = Evidence.create(
+                adapter_id=raw.adapter_id,
+                source_url=raw.source_url,
+                published_at=eff_d,
+                fetched_at=raw.fetched_at,
+                raw_excerpt=" | ".join(excerpt_parts)[:2500],
+            )
+            meta_batch = ParsedBatch(entities=[fund_ent], evidence=[meta_evd])
+            for m_key in ("mgmt_fee_annual_pct", "mgmt_fee_daily_pct"):
+                val = data.get(m_key)
+                if val is None:
+                    continue
+                obs = Observation.create(
+                    subject_type="entity",
+                    subject_id=fund_ent.id,
+                    metric_name=m_key,
+                    value_num=float(val),
+                    unit="pct",
+                    currency=None,
+                    price_adjustment="not_applicable",
+                    effective_date=eff_d,
+                    published_at=eff_d,
+                    fetched_at=raw.fetched_at,
+                    raw_record_id=raw.id,
+                    source_record_id=f"{raw.source_record_id}:{m_key}",
+                )
+                meta_batch.observations.append(obs)
+                meta_batch.evidence_links.append(("observation", obs.id, meta_evd.id))
+            return meta_batch
 
         fund_code = str(data.get("fund_code") or "").strip().upper()
         fund_title = str(data.get("company_title") or fund_code).strip()

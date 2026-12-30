@@ -209,7 +209,7 @@ class EntityRepository(_BaseRepository):
             source_quality if source_quality is not None else self.SOURCE_QUALITY_DIGITAL
         )
         existing = self._exec(
-            "SELECT created_from_raw_id FROM entities WHERE id = ?",
+            "SELECT created_from_raw_id, canonical_name FROM entities WHERE id = ?",
             (entity.id,),
             context="entities.exists",
         ).fetchone()
@@ -222,6 +222,17 @@ class EntityRepository(_BaseRepository):
                 str(existing["created_from_raw_id"]) if existing["created_from_raw_id"] else None
             )
             if incoming_q < current_q:
+                return
+            # Never clobber a rich official name with a bare ticker-only placeholder.
+            existing_name = str(existing["canonical_name"] or "").strip()
+            incoming_name = entity.canonical_name.strip()
+            keep_existing_name = (
+                bool(existing_name)
+                and entity.primary_code is not None
+                and incoming_name.upper() == entity.primary_code.upper()
+                and existing_name.upper() != entity.primary_code.upper()
+            )
+            if keep_existing_name:
                 return
             self._exec(
                 """

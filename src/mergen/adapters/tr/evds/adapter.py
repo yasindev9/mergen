@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import calendar
 import json
 from collections.abc import Callable, Iterator
 from datetime import date, datetime, timedelta
@@ -38,10 +39,26 @@ DEFAULT_SERIES: tuple[tuple[str, str, PriceAdjustment], ...] = (
     ("TP.DK.USD.A.YTL", "TCMB USD/TRY Döviz Alış Kuru", "not_applicable"),
     ("TP.DK.EUR.A.YTL", "TCMB EUR/TRY Döviz Alış Kuru", "not_applicable"),
     ("TP.APIFON4", "TCMB Ağırlıklı Ortalama Fonlama Maliyeti (AOFM)", "not_applicable"),
+    ("TP.TUKFIY2025.GENEL", "TÜİK Tüketici Fiyat Endeksi - TÜFE (2025=100)", "not_applicable"),
 )
 _RATE_SERIES_CODES = frozenset({"TP.APIFON4"})
 _FX_SERIES_CODES = frozenset({"TP.DK.USD.A.YTL", "TP.DK.EUR.A.YTL"})
 _USD_SERIES_CODES = frozenset({"TP.ALTINPIYASA.KAP03"})
+_CPI_SERIES_CODES = frozenset({"TP.TUKFIY2025.GENEL"})
+
+
+def _parse_evds_date(raw_date: str) -> str:
+    """Parse daily (`DD-MM-YYYY`) or monthly (`YYYY-M` / `YYYY-MM`) EVDS3 dates."""
+    cleaned = raw_date.strip()
+    if "-" in cleaned and len(cleaned.split("-")) == 3:
+        return datetime.strptime(cleaned, "%d-%m-%Y").strftime("%Y-%m-%d")
+    parts = cleaned.split("-")
+    if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+        year, month = int(parts[0]), int(parts[1])
+        if 1 <= month <= 12:
+            last_day = calendar.monthrange(year, month)[1]
+            return date(year, month, last_day).isoformat()
+    return datetime.strptime(cleaned, "%d-%m-%Y").strftime("%Y-%m-%d")
 
 
 class EvdsAdapter:
@@ -118,8 +135,11 @@ class EvdsAdapter:
                 if existing_dates:
                     earliest = min(existing_dates)
                     latest = max(existing_dates)
-                    if earliest <= since + timedelta(days=5):
-                        if latest >= until:
+                    is_monthly = series_code in _CPI_SERIES_CODES
+                    start_tol = timedelta(days=35 if is_monthly else 5)
+                    end_gap = timedelta(days=45 if is_monthly else 0)
+                    if earliest <= since + start_tol:
+                        if latest + end_gap >= until:
                             if on_progress:
                                 on_progress(
                                     f"[tr_evds] {idx}/{total_series} {series_code} "
@@ -128,7 +148,7 @@ class EvdsAdapter:
                             continue
                         if latest >= since:
                             eff_since = latest + timedelta(days=1)
-                    elif latest >= until and earliest > since:
+                    elif latest + end_gap >= until and earliest > since:
                         eff_until = earliest - timedelta(days=1)
 
                 if eff_since > eff_until:
@@ -166,7 +186,7 @@ class EvdsAdapter:
                     raw_date = str(item.get("Tarih") or "").strip()
                     if not raw_date:
                         continue
-                    iso_date = datetime.strptime(raw_date, "%d-%m-%Y").strftime("%Y-%m-%d")
+                    iso_date = _parse_evds_date(raw_date)
                     yield RawRecord.create(
                         adapter_id=self.manifest.id,
                         slot="eod_market",
@@ -229,9 +249,14 @@ class EvdsAdapter:
         is_rate = series_code in _RATE_SERIES_CODES
         is_fx = series_code in _FX_SERIES_CODES
         is_usd = series_code in _USD_SERIES_CODES
-        metric_name = "policy_rate_pct" if is_rate else ("fx_rate" if is_fx else "index_close")
+        is_cpi = series_code in _CPI_SERIES_CODES
+        metric_name = (
+            "policy_rate_pct"
+            if is_rate
+            else ("fx_rate" if is_fx else ("cpi_index" if is_cpi else "index_close"))
+        )
         unit = "pct" if is_rate else ("currency" if is_fx else "index_points")
-        currency = None if is_rate else ("USD" if is_usd else "TRY")
+        currency = None if (is_rate or is_cpi) else ("USD" if is_usd else "TRY")
         obs = Observation.create(
             subject_type="entity",
             subject_id=entity.id,
