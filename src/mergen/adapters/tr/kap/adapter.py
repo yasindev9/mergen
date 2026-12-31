@@ -220,10 +220,18 @@ class KapPdrAdapter:
         seen_existing = existing_ids or set()
         code = (fund_code or "RBH").strip().upper()
         ts = fetched_at or utc_now_iso()
-        # Add 35-day buffer because a month's PDR is published in the first week of next month.
-        days = max(30, min(365, (until - since).days + 35))
         since_iso = since.isoformat()
         until_iso = until.isoformat()
+        # KAP's FILTERYFBF/{days} looks backwards from today, not from `until`.
+        # Keep the 35-day buffer because a month's PDR is published early next month.
+        today = date.today()
+        requested_days = max((today - since).days, (until - since).days) + 35
+        days = max(30, min(365, requested_days))
+        if requested_days > 365 and on_progress:
+            on_progress(
+                f"[tr_kap] Uyarı: KAP listeleme penceresi en fazla 365 gün destekler; "
+                f"{since_iso} öncesi eski raporlar liste dışı kalabilir."
+            )
 
         with PoliteHttpClient(
             rate_limit_rps=self._rate_limit_rps,

@@ -62,10 +62,24 @@ class MarketRow:
 
 
 @dataclass(frozen=True)
+class PpkSummary:
+    latest_decision_date: str | None = None
+    latest_decision_title: str | None = None
+    latest_summary_date: str | None = None
+    latest_summary_title: str | None = None
+    source_url: str | None = None
+
+
+@dataclass(frozen=True)
 class MarketSnapshot:
     latest_date: str | None
     rows: tuple[MarketRow, ...]
     synced: bool = False
+    ppk: PpkSummary | None = None
+    latest_aofm_pct: float | None = None
+    latest_aofm_date: str | None = None
+    latest_cpi_mom_pct: float | None = None
+    latest_cpi_date: str | None = None
 
 
 def get_market_snapshot(
@@ -164,6 +178,70 @@ def get_market_snapshot(
                 )
             )
         rows.sort(key=lambda r: (order_map.get(r.series_code, 999), r.series_code))
-        return MarketSnapshot(latest_date=max_date, rows=tuple(rows), synced=synced)
+        aofm_row = next((r for r in rows if r.series_code == "TP.APIFON4"), None)
+        cpi_row = next((r for r in rows if r.series_code == "TP.TUKFIY2025.GENEL"), None)
+        ppk_summary = _load_latest_ppk_summary(ro)
+        return MarketSnapshot(
+            latest_date=max_date,
+            rows=tuple(rows),
+            synced=synced,
+            ppk=ppk_summary,
+            latest_aofm_pct=aofm_row.latest_value if aofm_row else None,
+            latest_aofm_date=aofm_row.latest_date if aofm_row else None,
+            latest_cpi_mom_pct=cpi_row.daily_change_pct if cpi_row else None,
+            latest_cpi_date=cpi_row.latest_date if cpi_row else None,
+        )
     finally:
         ro.close()
+
+
+def _load_latest_ppk_summary(conn: object) -> PpkSummary | None:
+    import sqlite3
+
+    if not isinstance(conn, sqlite3.Connection):
+        return None
+    ppk_rows = conn.execute(
+        """
+        SELECT ev.effective_date, ev.title, evi.source_url
+        FROM events ev
+        LEFT JOIN record_evidence re
+          ON re.record_type = 'event' AND re.record_id = ev.id
+        LEFT JOIN evidence evi ON evi.id = re.evidence_id
+        WHERE ev.event_type = 'regulatory_decision'
+          AND ev.title LIKE 'TCMB PPK %'
+        ORDER BY ev.effective_date DESC, ev.published_at DESC
+        LIMIT 20
+        """
+    ).fetchall()
+    if not ppk_rows:
+        return None
+
+    dec_date: str | None = None
+    dec_title: str | None = None
+    sum_date: str | None = None
+    sum_title: str | None = None
+    src_url: str | None = None
+    for row in ppk_rows:
+        title = str(row["title"] or "")
+        ev_date = str(row["effective_date"] or "")
+        if "Faiz Kararı" in title and dec_date is None:
+            dec_date = ev_date
+            dec_title = title
+            if src_url is None and row["source_url"]:
+                src_url = str(row["source_url"])
+        elif "Toplantı Özeti" in title and sum_date is None:
+            sum_date = ev_date
+            sum_title = title
+            if src_url is None and row["source_url"]:
+                src_url = str(row["source_url"])
+        if dec_date and sum_date:
+            break
+    if not dec_date and not sum_date:
+        return None
+    return PpkSummary(
+        latest_decision_date=dec_date,
+        latest_decision_title=dec_title,
+        latest_summary_date=sum_date,
+        latest_summary_title=sum_title,
+        source_url=src_url,
+    )

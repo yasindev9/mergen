@@ -97,6 +97,32 @@ class BenchmarkComparison:
 
 
 @dataclass(frozen=True)
+class FlowInvestorDivergenceDay:
+    """Trading day with unusual net cash flow and opposite-sign investor delta."""
+
+    effective_date: str
+    net_flow_try: float
+    flow_pct_aum: float
+    investor_delta: int
+    mad_zscore: float | None = None
+
+
+@dataclass(frozen=True)
+class StructuralFlowProfile:
+    """Pure numeric return-behavior, single-holding concentration, and flow-divergence metrics."""
+
+    positive_days: int = 0
+    total_return_days: int = 0
+    positive_day_pct: float | None = None
+    daily_volatility_pct: float | None = None
+    max_single_holding_code: str | None = None
+    max_single_holding_pct: float | None = None
+    divergence_days: tuple[FlowInvestorDivergenceDay, ...] = ()
+    divergence_count: int = 0
+    divergence_rule: str = "|net_flow|/prev_aum >= 2% AND |MAD z| >= 2.5 (MAD=0 -> >= 2%)"
+
+
+@dataclass(frozen=True)
 class FundMetricsReport:
     """Combined pure analytics output for a fund over a resolved window."""
 
@@ -108,6 +134,7 @@ class FundMetricsReport:
     net_flow: NetFlowSummary
     latest_asset_mix: dict[str, float] = field(default_factory=dict)
     benchmarks: tuple[BenchmarkComparison, ...] = ()
+    structural_profile: StructuralFlowProfile | None = None
 
 
 def detect_fund_profile(
@@ -517,6 +544,128 @@ def compare_benchmark(
     )
 
 
+_MAD_NORMAL_SCALE = 1.4826
+
+
+def _mad_zscores_inline(
+    values: list[float],
+    *,
+    min_points: int = 20,
+) -> tuple[bool, list[float | None]]:
+    """Return `(mad_usable, per_point_zscores)` without circular imports."""
+    if len(values) < min_points:
+        return False, [None] * len(values)
+    arr = np.asarray(values, dtype=float)
+    median = float(np.median(arr))
+    mad = float(np.median(np.abs(arr - median)))
+    if mad <= 0.0 or not np.isfinite(mad):
+        return False, [None] * len(values)
+    scale = _MAD_NORMAL_SCALE * mad
+    out: list[float | None] = []
+    for val in arr:
+        z = float((val - median) / scale)
+        out.append(round(z, 3) if np.isfinite(z) else None)
+    return True, out
+
+
+def detect_flow_investor_divergences(
+    nav_points: list[TimePoint],
+    aum_points: list[TimePoint],
+    investor_points: list[TimePoint],
+    *,
+    min_flow_pct_aum: float = 2.0,
+    mad_threshold: float = 2.5,
+    max_items: int = 5,
+) -> tuple[int, tuple[FlowInvestorDivergenceDay, ...]]:
+    """Flag days with opposite-sign investor delta during large, unusual net flows."""
+    nav_map = {p.effective_date: p.value for p in _clean_sorted(nav_points)}
+    aum_map = {p.effective_date: p.value for p in _clean_sorted(aum_points)}
+    inv_map = {p.effective_date: p.value for p in _clean_sorted(investor_points)}
+    common_dates = sorted(set(nav_map) & set(aum_map) & set(inv_map))
+    if len(common_dates) < 2:
+        return 0, ()
+
+    rows: list[tuple[str, float, float, int]] = []
+    for prev_d, curr_d in zip(common_dates, common_dates[1:], strict=False):
+        prev_nav = nav_map[prev_d]
+        curr_nav = nav_map[curr_d]
+        prev_aum = aum_map[prev_d]
+        curr_aum = aum_map[curr_d]
+        if prev_nav <= 0 or curr_nav <= 0 or prev_aum <= 0:
+            continue
+        net_flow = curr_aum - (prev_aum * (curr_nav / prev_nav))
+        flow_pct_aum = (net_flow / prev_aum) * 100.0
+        inv_delta = int(round(inv_map[curr_d] - inv_map[prev_d]))
+        rows.append((curr_d, net_flow, flow_pct_aum, inv_delta))
+
+    if not rows:
+        return 0, ()
+
+    mad_usable, z_scores = _mad_zscores_inline([r[1] for r in rows])
+    flagged: list[FlowInvestorDivergenceDay] = []
+    for (curr_d, net_flow, flow_pct_aum, inv_delta), z_val in zip(
+        rows, z_scores, strict=True
+    ):
+        if inv_delta == 0:
+            continue
+        opposite = (net_flow > 0 and inv_delta < 0) or (net_flow < 0 and inv_delta > 0)
+        if not opposite or abs(flow_pct_aum) < min_flow_pct_aum:
+            continue
+        if mad_usable and (z_val is None or abs(z_val) < mad_threshold):
+            continue
+        flagged.append(
+            FlowInvestorDivergenceDay(
+                effective_date=curr_d,
+                net_flow_try=net_flow,
+                flow_pct_aum=flow_pct_aum,
+                investor_delta=inv_delta,
+                mad_zscore=z_val,
+            )
+        )
+
+    flagged.sort(key=lambda d: (-abs(d.flow_pct_aum), d.effective_date))
+    return len(flagged), tuple(flagged[:max_items])
+
+
+def compute_structural_profile(
+    nav_points: list[TimePoint],
+    aum_points: list[TimePoint],
+    investor_points: list[TimePoint],
+    *,
+    max_single_holding: tuple[str, float] | None = None,
+    min_flow_pct_aum: float = 2.0,
+    mad_threshold: float = 2.5,
+) -> StructuralFlowProfile:
+    """Compute neutral return-behavior, max holding weight, and flow-divergence profile."""
+    daily_rets = _daily_returns(nav_points)
+    total_days = len(daily_rets)
+    pos_days = sum(1 for _, r in daily_rets if r > 0)
+    pos_pct = (pos_days / total_days * 100.0) if total_days > 0 else None
+    daily_vol = (
+        float(np.std(np.asarray([r for _, r in daily_rets], dtype=float), ddof=1) * 100.0)
+        if total_days >= 2
+        else None
+    )
+    div_count, div_days = detect_flow_investor_divergences(
+        nav_points,
+        aum_points,
+        investor_points,
+        min_flow_pct_aum=min_flow_pct_aum,
+        mad_threshold=mad_threshold,
+    )
+    max_code, max_pct = max_single_holding if max_single_holding is not None else (None, None)
+    return StructuralFlowProfile(
+        positive_days=pos_days,
+        total_return_days=total_days,
+        positive_day_pct=pos_pct,
+        daily_volatility_pct=daily_vol,
+        max_single_holding_code=max_code,
+        max_single_holding_pct=max_pct,
+        divergence_days=div_days,
+        divergence_count=div_count,
+    )
+
+
 def compute_fund_metrics(
     *,
     fund_name: str,
@@ -528,6 +677,7 @@ def compute_fund_metrics(
     default_lag: int = 1,
     equity_min_pct: float = 40.0,
     beta_window_days: int = 60,
+    max_single_holding: tuple[str, float] | None = None,
 ) -> FundMetricsReport:
     """Compute the full pure metrics bundle for a fund over the filtered window."""
     clean_nav = _clean_sorted(nav_points)
@@ -556,6 +706,12 @@ def compute_fund_metrics(
         )
         for idx_code, adjustment, points in benchmark_series
     )
+    structural = compute_structural_profile(
+        nav_points=nav_points,
+        aum_points=aum_points,
+        investor_points=investor_points,
+        max_single_holding=max_single_holding,
+    )
 
     return FundMetricsReport(
         profile=profile,
@@ -566,4 +722,5 @@ def compute_fund_metrics(
         net_flow=estimate_net_flow(nav_points, aum_points),
         latest_asset_mix=dict(sorted(latest_asset_mix.items(), key=lambda kv: -kv[1])),
         benchmarks=benchmarks,
+        structural_profile=structural,
     )

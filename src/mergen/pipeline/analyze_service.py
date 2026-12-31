@@ -6,7 +6,7 @@ import json
 import re
 import time
 import tomllib
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -990,6 +990,16 @@ def run_analyze(
                 )
                 for p in ordered_pos
             )
+            if top_holdings and metrics.structural_profile is not None:
+                top_h = top_holdings[0]
+                metrics = replace(
+                    metrics,
+                    structural_profile=replace(
+                        metrics.structural_profile,
+                        max_single_holding_code=top_h.ticker,
+                        max_single_holding_pct=top_h.weight_pct,
+                    ),
+                )
 
         # Load KAP ODA disclosures and SPK bulletin items with provenance
         oda_rows = ro.execute(
@@ -1323,6 +1333,29 @@ def _build_cost_context(
         fund_name=fund_name,
         profile_key=profile_key,
     )
+    cost_note = stopaj.note_tr
+    if fee_annual is None:
+        # Never leak future fee rows into `mgmt_fee_annual_pct` for historical `as_of` queries;
+        # surface the latest known record purely as a clearly labeled text reference note.
+        latest_fee_row = conn.execute(
+            """
+            SELECT effective_date, value_num
+            FROM observations
+            WHERE subject_type = 'entity' AND subject_id = ?
+              AND metric_name = 'mgmt_fee_annual_pct'
+            ORDER BY effective_date DESC, published_at DESC
+            LIMIT 1
+            """,
+            (fund_id,),
+        ).fetchone()
+        if latest_fee_row is not None and latest_fee_row["value_num"] is not None:
+            ref_date = str(latest_fee_row["effective_date"])
+            ref_val = float(latest_fee_row["value_num"])
+            cost_note = (
+                f"Bu as_of tarihi ({as_of_iso}) öncesinde kayıtlı yönetim ücreti yok; "
+                f"en güncel bilinen kayıt ({ref_date}): %{ref_val:.2f}. "
+                + stopaj.note_tr
+            )
     return FundCostContext(
         mgmt_fee_annual_pct=fee_annual,
         mgmt_fee_daily_pct=fee_daily,
@@ -1334,7 +1367,7 @@ def _build_cost_context(
         cpi_to_date=cpi_to,
         cpi_period_pct=cpi_pct,
         real_return_pct=real_pct,
-        cost_note=stopaj.note_tr,
+        cost_note=cost_note,
     )
 
 

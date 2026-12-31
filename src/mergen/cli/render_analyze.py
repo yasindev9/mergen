@@ -62,6 +62,7 @@ _SOURCE_LABELS: dict[str, str] = {
     "tr_kap": "KAP PDR",
     "tr_kap_oda": "KAP ÖDA",
     "tr_spk": "SPK",
+    "tr_tcmb_ppk": "TCMB PPK",
 }
 _INDEX_LABELS: dict[str, str] = {
     "TP.MK.G.BILESIK": "BIST 100 Getiri",
@@ -570,6 +571,44 @@ def render_rich(
             console.print("  [bold]Maliyet & Reel:[/bold] " + "  ·  ".join(cost_parts))
         if cc.official_benchmark:
             console.print(f"  [dim]Resmi ölçüt (KAP): {escape(cc.official_benchmark)}[/dim]")
+        if cc.mgmt_fee_annual_pct is None and cc.cost_note and cc.cost_note.startswith("Bu as_of"):
+            ref_sentence = cc.cost_note.split(". ", 1)[0]
+            console.print(f"  [dim]{escape(ref_sentence)}.[/dim]")
+    sprof = report.metrics.structural_profile
+    if sprof is not None:
+        sp_parts: list[str] = []
+        if sprof.positive_day_pct is not None:
+            sp_parts.append(
+                f"Pozitif gün %{sprof.positive_day_pct:.1f} "
+                f"({sprof.positive_days}/{sprof.total_return_days})"
+            )
+        if sprof.daily_volatility_pct is not None:
+            sp_parts.append(f"Günlük oynaklık %{sprof.daily_volatility_pct:.2f}")
+        if sprof.max_single_holding_code and sprof.max_single_holding_pct is not None:
+            max_isin = report.top_holdings[0].isin if report.top_holdings else None
+            chip = _short_ticker_chip(sprof.max_single_holding_code, max_isin)
+            sp_parts.append(f"En büyük tek kıymet {chip} %{sprof.max_single_holding_pct:.1f}")
+        if sp_parts:
+            console.print("  [bold]Yapısal profil:[/bold] " + "  ·  ".join(sp_parts))
+        if sprof.divergence_count == 0:
+            console.print(
+                "  [bold]Akış–yatırımcı ayrışması:[/bold] 0 gün "
+                "[dim](|akış| ≥ %2 AUM ve |MAD z| ≥ 2.5)[/dim]"
+            )
+        else:
+            div_bits = [
+                f"{d.effective_date}: {_fmt_money(d.net_flow_try)} ({d.flow_pct_aum:+.1f}% AUM) / "
+                f"{d.investor_delta:+,d} yatırımcı"
+                for d in sprof.divergence_days[:3]
+            ]
+            console.print(
+                f"  [bold]Akış–yatırımcı ayrışması:[/bold] {sprof.divergence_count} gün — "
+                + escape(" · ".join(div_bits))
+            )
+            console.print(
+                "  [dim](Valör gecikmesi olabileceği için yalnızca sayısal gözlemdir; "
+                "neden-sonuç yorumu değildir.)[/dim]"
+            )
     console.print()
 
     bm_rows = [bm for bm in report.metrics.benchmarks if bm.status == "ok"]
@@ -1029,6 +1068,36 @@ def render_markdown(
             lines.extend(["", "**Maliyet & Reel:** " + " · ".join(md_cost)])
         if cc.official_benchmark:
             lines.append(f"*(Resmi ölçüt KAP: {cc.official_benchmark})*")
+        if cc.mgmt_fee_annual_pct is None and cc.cost_note and cc.cost_note.startswith("Bu as_of"):
+            lines.append(f"*({cc.cost_note.split('. ', 1)[0]}.)*")
+    sprof = report.metrics.structural_profile
+    if sprof is not None:
+        md_sp: list[str] = []
+        if sprof.positive_day_pct is not None:
+            md_sp.append(
+                f"Pozitif gün `%{sprof.positive_day_pct:.1f}` "
+                f"({sprof.positive_days}/{sprof.total_return_days})"
+            )
+        if sprof.daily_volatility_pct is not None:
+            md_sp.append(f"Günlük oynaklık `%{sprof.daily_volatility_pct:.2f}`")
+        if sprof.max_single_holding_code and sprof.max_single_holding_pct is not None:
+            max_isin = report.top_holdings[0].isin if report.top_holdings else None
+            chip = _short_ticker_chip(sprof.max_single_holding_code, max_isin)
+            md_sp.append(f"En büyük tek kıymet `{chip}` `%{sprof.max_single_holding_pct:.1f}`")
+        if md_sp:
+            lines.extend(["", "**Yapısal profil:** " + " · ".join(md_sp)])
+        if sprof.divergence_count == 0:
+            lines.append("**Akış–yatırımcı ayrışması:** `0 gün`")
+        else:
+            div_bits = [
+                f"`{d.effective_date}`: {_fmt_money(d.net_flow_try)} "
+                f"({d.flow_pct_aum:+.1f}% AUM) / `{d.investor_delta:+,d}` yatırımcı"
+                for d in sprof.divergence_days[:3]
+            ]
+            lines.append(
+                f"**Akış–yatırımcı ayrışması:** `{sprof.divergence_count} gün` — "
+                + " · ".join(div_bits)
+            )
 
     bm_rows = [bm for bm in report.metrics.benchmarks if bm.status == "ok"]
     if bm_rows:

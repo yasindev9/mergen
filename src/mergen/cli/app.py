@@ -528,6 +528,21 @@ def market_command(
                 chg_txt = f"[{color}]{row.daily_change_pct:+.2f}%[/{color}]"
         tbl.add_row(escape(row.label), row.latest_date, val_txt, chg_txt)
     console.print(tbl)
+    macro_parts: list[str] = []
+    if snap.ppk is not None:
+        if snap.ppk.latest_decision_date:
+            macro_parts.append(f"PPK Faiz Kararı: {snap.ppk.latest_decision_date}")
+        if snap.ppk.latest_summary_date:
+            macro_parts.append(f"PPK Özeti: {snap.ppk.latest_summary_date}")
+    if snap.latest_aofm_pct is not None:
+        d_txt = f" ({snap.latest_aofm_date})" if snap.latest_aofm_date else ""
+        macro_parts.append(f"AOFM: %{snap.latest_aofm_pct:.2f}{d_txt}")
+    if snap.latest_cpi_mom_pct is not None:
+        c_month = snap.latest_cpi_date[:7] if snap.latest_cpi_date else ""
+        c_txt = f" ({c_month})" if c_month else ""
+        macro_parts.append(f"TÜFE aylık: {snap.latest_cpi_mom_pct:+.2f}%{c_txt}")
+    if macro_parts:
+        console.print("[dim]Makro özet: " + " · ".join(macro_parts) + "[/dim]")
 
 
 @app.command("funds")
