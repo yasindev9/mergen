@@ -1,4 +1,4 @@
-"""Integration tests for Phase 5A: two-mode MCP server (15 read-only + 5 opt-in write tools)."""
+"""Integration tests for Phase 5A: two-mode MCP server (16 read-only + 5 opt-in write tools)."""
 
 from __future__ import annotations
 
@@ -41,6 +41,7 @@ _EXPECTED_READ_TOOLS = {
     "find_co_occurrences",
     "get_metrics",
     "compare_funds",
+    "compare_many",
     "get_market_snapshot",
     "get_holdings",
     "get_series",
