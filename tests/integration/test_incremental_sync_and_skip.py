@@ -283,9 +283,9 @@ def test_parse_reports_skipped_and_rejected_reasons(tmp_path: Path) -> None:
     res = CliRunner().invoke(app, ["parse", "--workspace", str(paths.root)])
     # 0 parsed + 1 rejected -> intentionally exits degraded (code 2).
     assert res.exit_code == 2
-    assert "Atlanan nedenleri:" in res.stdout
+    assert "Skipped reasons:" in res.stdout
     assert "2× tr_evds: empty_holiday_value" in res.stdout
-    assert "Reddedilen nedenleri:" in res.stdout
+    assert "Rejected reasons:" in res.stdout
     assert "1× tr_tefas:" in res.stdout
 
     summary = run_parse(paths, reparse=True)

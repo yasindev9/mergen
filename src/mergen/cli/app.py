@@ -33,7 +33,7 @@ from mergen.i18n import (
 
 app = typer.Typer(
     name="mergen",
-    help=t("app.tagline", lang="tr"),
+    help=t("app.tagline", lang="en"),
     no_args_is_help=False,
     add_completion=False,
 )
@@ -120,6 +120,7 @@ def _render_help() -> None:
         for cmd, desc in rows:
             table.add_row(cmd, desc)
         console.print(table)
+    console.print(f"[dim]{t('help.lang_tip')}[/dim]")
 
 
 @app.callback(invoke_without_command=True)

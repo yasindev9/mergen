@@ -26,9 +26,9 @@ from mergen.pipeline import run_parse, run_sync
 
 @pytest.fixture(autouse=True)
 def _reset_language() -> Iterator[None]:
-    set_active_language("tr")
+    set_active_language("en")
     yield
-    set_active_language("tr")
+    set_active_language("en")
 
 
 def test_locale_catalogs_have_matching_keys() -> None:
@@ -43,30 +43,30 @@ def test_translation_fallback_and_formatting() -> None:
     assert t("common.error_prefix", lang="tr", code="x") == "Hata (x):"
     assert t("common.error_prefix", lang="en", code="x") == "Error (x):"
     assert t("nonexistent.key", lang="en") == "nonexistent.key"
-    # Unknown language falls back safely to Turkish catalog.
-    assert t("help.col_cmd", lang="xx") == "Komut"
+    # Unknown language falls back safely to default English catalog.
+    assert t("help.col_cmd", lang="xx") == "Command"
 
 
 def test_set_language_preserves_existing_toml_comments(tmp_path: Path) -> None:
     paths = WorkspacePaths(tmp_path / "ws")
     paths.ensure_layout(write_default_config=True)
     cfg = paths.config_path
-    assert get_language(cfg) == "tr"
-
-    set_language(cfg, "en")
     assert get_language(cfg) == "en"
+
+    set_language(cfg, "tr")
+    assert get_language(cfg) == "tr"
     raw = cfg.read_text(encoding="utf-8")
     assert "# mergen yerel çalışma alanı" in raw
     parsed = tomllib.loads(raw)
     assert parsed["workspace"]["default_fund"] == ""
-    assert parsed["ui"]["language"] == "en"
+    assert parsed["ui"]["language"] == "tr"
 
     # Legacy config without [ui] section gets [ui] appended cleanly.
     legacy = tmp_path / "legacy.toml"
     legacy.write_text('[workspace]\ndefault_fund = "RBH"\n', encoding="utf-8")
-    assert get_language(legacy) == "tr"
-    set_language(legacy, "en")
-    assert tomllib.loads(legacy.read_text(encoding="utf-8"))["ui"]["language"] == "en"
+    assert get_language(legacy) == "en"
+    set_language(legacy, "tr")
+    assert tomllib.loads(legacy.read_text(encoding="utf-8"))["ui"]["language"] == "tr"
 
     with pytest.raises(ConfigError):
         set_language(cfg, "de")
@@ -101,19 +101,19 @@ def test_cli_language_command_and_data_stays_untranslated(tmp_path: Path) -> Non
     assert list_res.exit_code == 0
     assert "Türkçe" in list_res.stdout
     assert "English" in list_res.stdout
-    assert "aktif" in list_res.stdout
+    assert "active" in list_res.stdout
 
-    set_res = runner.invoke(app, ["language", "--set", "en", "--workspace", str(paths.root)])
+    set_res = runner.invoke(app, ["language", "--set", "tr", "--workspace", str(paths.root)])
     assert set_res.exit_code == 0
-    assert "Interface language updated: en" in set_res.stdout
+    assert "Arayüz dili güncellendi: tr" in set_res.stdout
 
-    funds_en = runner.invoke(app, ["funds", "--workspace", str(paths.root)])
-    assert funds_en.exit_code == 0
-    assert "Synced Funds" in funds_en.stdout
+    funds_tr = runner.invoke(app, ["funds", "--workspace", str(paths.root)])
+    assert funds_tr.exit_code == 0
+    assert "Kayıtlı Fonlar" in funds_tr.stdout
     # Raw Turkish fund name is never translated (Rich may wrap long names at 80 cols).
-    assert "ÖRNEK" in funds_en.stdout
-    assert "KATILIM" in funds_en.stdout
-    assert "FONU" in funds_en.stdout
+    assert "ÖRNEK" in funds_tr.stdout
+    assert "KATILIM" in funds_tr.stdout
+    assert "FONU" in funds_tr.stdout
 
     bad_res = runner.invoke(app, ["language", "--set", "fr", "--workspace", str(paths.root)])
     assert bad_res.exit_code == 1

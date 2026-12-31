@@ -264,4 +264,4 @@ def test_cli_init_and_help(tmp_path: Path) -> None:
 
     res_init_2 = runner.invoke(app, ["init", "--workspace", str(ws)])
     assert res_init_2.exit_code == 0
-    assert "zaten kurulu" in res_init_2.stdout
+    assert "Workspace already initialized" in res_init_2.stdout

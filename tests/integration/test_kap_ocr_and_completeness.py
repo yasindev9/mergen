@@ -204,4 +204,4 @@ def test_cli_sync_displays_unresolved_warning(
     assert res.exit_code == 0
     assert "32/33" in res.stdout
     assert "TRELIMK00029" in res.stdout
-    assert "Eksik Eşleşme Uyarısı" in res.stdout
+    assert "Unresolved ISIN Warning" in res.stdout

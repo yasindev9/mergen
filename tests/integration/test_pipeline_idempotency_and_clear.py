@@ -230,7 +230,7 @@ def test_funds_and_clear_commands(tmp_path: Path) -> None:
     runner = CliRunner()
     help_res = runner.invoke(app, ["help", "--workspace", str(paths.root)])
     assert help_res.exit_code == 0
-    assert "Yatırım fonları ve şirket bildirimleri için yerel veri ve analiz aracı" in (
+    assert "Local data and research tool for investment funds and corporate disclosures" in (
         help_res.stdout
     )
     assert "funds" in help_res.stdout

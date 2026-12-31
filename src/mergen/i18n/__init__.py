@@ -10,7 +10,7 @@ from pathlib import Path
 
 from mergen.domain.errors import ConfigError
 
-DEFAULT_LANGUAGE = "tr"
+DEFAULT_LANGUAGE = "en"
 SUPPORTED_LANGUAGES: dict[str, str] = {
     "tr": "Türkçe",
     "en": "English",
@@ -48,7 +48,7 @@ def set_active_language(lang: str) -> str:
 
 
 def t(key: str, *, lang: str | None = None, **kwargs: object) -> str:
-    """Translate a UI key with fallback to default Turkish catalog and raw key."""
+    """Translate a UI key with fallback to default English catalog and raw key."""
     chosen = (lang or _active_language).strip().lower()
     text = load_catalog(chosen).get(key)
     if text is None and chosen != DEFAULT_LANGUAGE:
@@ -61,7 +61,7 @@ def t(key: str, *, lang: str | None = None, **kwargs: object) -> str:
 
 
 def get_language(config_path: Path | None) -> str:
-    """Read `[ui].language` from config.toml, defaulting to `tr` when absent."""
+    """Read `[ui].language` from config.toml, defaulting to `en` when absent."""
     if config_path is None or not config_path.exists():
         return DEFAULT_LANGUAGE
     try:

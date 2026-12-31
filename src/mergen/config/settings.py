@@ -21,7 +21,7 @@ default_since = "2026-06-01"
 log_level = "INFO"
 
 [ui]
-language = "tr"
+language = "en"
 
 [adapters]
 enabled = ["tr_tefas", "tr_evds", "tr_spk", "tr_kap", "tr_kap_oda", "tr_tcmb_ppk"]
