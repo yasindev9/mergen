@@ -14,10 +14,10 @@ from mergen.mcp_server.write_tools import register_write_tools
 
 _READ_ONLY_INSTRUCTIONS = (
     "You are connected to mergen in DEFAULT READ-ONLY mode (`mode=ro`, `PRAGMA query_only = ON`, "
-    "no network access). All 15 research tools are safe to call, including `get_market_snapshot`, "
+    "no network access). All 16 research tools are safe to call, including `get_market_snapshot`, "
     "`get_holdings`, `get_series`, `simulate_portfolio` (pure DCA/spread/tax/real-return math), "
     "`get_metrics` (includes `cost_context`: KAP fees, benchmark, stopaj ref., CPI real return), "
-    "and `compare_funds` (`save_metrics=False`). "
+    "`compare_funds` (`save_metrics=False`), and `compare_many` (3+ fund matrix). "
     "IMPORTANT ONBOARDING: Do NOT send the user to run console commands first! Right at the start "
     "(and whenever data is empty, stale, or missing fees/CPI/PPK), explain clearly that you are "
     "currently in `read_only` mode without `sync_fund`, `sync_market`, `parse_workspace`, "
@@ -36,8 +36,9 @@ _READ_ONLY_INSTRUCTIONS = (
 )
 
 _ALLOW_WRITE_INSTRUCTIONS = (
-    "You are connected to mergen in OPT-IN `--allow-write` mode. In addition to the 15 read-only "
-    "research tools (incl. `simulate_portfolio`), 5 bounded workflow tools are enabled: "
+    "You are connected to mergen in OPT-IN `--allow-write` mode. In addition to the 16 read-only "
+    "research tools (incl. `simulate_portfolio`, `compare_many`), 5 bounded workflow tools are "
+    "enabled: "
     "`sync_fund` (single fund, <=366 days, rate-limited; also pulls KAP fees/benchmark and "
     "official BIST titles), `sync_market` (`tr_evds`, `tr_spk`, `tr_tcmb_ppk`, <=366 days; "
     "includes `TÜFE 2025=100` and TCMB PPK dates), `parse_workspace` (offline), "

@@ -88,6 +88,47 @@ class FundComparisonReport:
     notes: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class MultiFundColumn:
+    """Neutral metrics column for one fund inside a 3+ fund comparison matrix."""
+
+    fund_code: str
+    fund_name: str
+    profile_label: str
+    own_start_date: str | None = None
+    own_end_date: str | None = None
+    nominal_return_pct: float | None = None
+    real_return_pct: float | None = None
+    max_drawdown_pct: float | None = None
+    positive_day_pct: float | None = None
+    daily_volatility_pct: float | None = None
+    bist100_beta: float | None = None
+    net_flow_try: float | None = None
+    top5_weight_pct: float | None = None
+    max_single_holding_code: str | None = None
+    max_single_holding_pct: float | None = None
+    max_single_holding_isin: str | None = None
+    hhi: float | None = None
+    holding_count: int = 0
+    snapshot_date: str | None = None
+    mgmt_fee_annual_pct: float | None = None
+    spk_count: int = 0
+    zero_value_date: str | None = None
+    divergence_count: int = 0
+
+
+@dataclass(frozen=True)
+class MultiFundComparisonReport:
+    """Neutral side-by-side comparison matrix for 2+ funds over their overlapping window."""
+
+    window: DateWindow
+    funds: tuple[MultiFundColumn, ...]
+    cpi_from_date: str | None = None
+    cpi_to_date: str | None = None
+    cpi_period_pct: float | None = None
+    notes: tuple[str, ...] = ()
+
+
 def _build_summary(inp: FundCompareInput, *, months_span: float) -> FundCompareSummary:
     weights = [pos.weight_pct for pos in inp.holdings.values() if pos.weight_pct > 0]
     top5 = sum(sorted(weights, reverse=True)[:5])

@@ -84,7 +84,7 @@ def _render_help() -> None:
                 ("funds", t("help.desc_funds")),
                 ("market [--sync]", t("help.desc_market")),
                 ("analyze <CODE> [6m]", t("help.desc_analyze")),
-                ("compare <CODE1> <CODE2> [6m]", t("help.desc_compare")),
+                ("compare <F1> <F2> [F3 ...] [6m]", t("help.desc_compare")),
             ),
         ),
         (
@@ -1125,11 +1125,13 @@ def review_aliases_command(
 
 @app.command("compare")
 def compare_command(
-    fund_left: Annotated[str, typer.Argument(help="İlk fon kodu (ör. FON1).")],
-    fund_right: Annotated[str, typer.Argument(help="İkinci fon kodu (ör. FON2).")],
-    window: Annotated[
+    targets: Annotated[
+        list[str],
+        typer.Argument(help="2+ fon kodu ve isteğe bağlı sonda dönem (ör. F1 F2 [F3 ...] [6m])."),
+    ],
+    window_opt: Annotated[
         str | None,
-        typer.Argument(help="Dönem kısayolu: 1m, 3m, 6m, 1y, ytd (boşsa ortak aralık)."),
+        typer.Option("--window", help="Dönem kısayolu: 1m, 3m, 6m, 1y, ytd veya all."),
     ] = None,
     date_from: Annotated[
         str | None,
@@ -1156,7 +1158,7 @@ def compare_command(
         typer.Option("--workspace", help="Özel çalışma alanı klasörü yolu."),
     ] = None,
 ) -> None:
-    """İki fonun portföy benzerliğini, ortak kıymetlerini ve getiri uyumunu karşılaştırır."""
+    """2 fonu detaylı, 3+ fonu ortak pencere kıyas matrisi olarak karşılaştırır."""
     chosen_fmt = fmt.strip().lower()
     paths = _activate_workspace_language(workspace)
     if chosen_fmt not in ("rich", "markdown", "json"):
@@ -1164,6 +1166,77 @@ def compare_command(
         console.print(f"[red]{err_prefix}[/red] {t('analyze.bad_format', fmt=fmt)}")
         raise typer.Exit(code=1)
 
+    import re
+
+    fund_list = list(targets)
+    window = window_opt
+    if (
+        window is None
+        and len(fund_list) >= 3
+        and (
+            fund_list[-1].strip().lower() in {"1m", "3m", "6m", "1y", "ytd", "all"}
+            or re.fullmatch(r"\d+[my]", fund_list[-1].strip().lower())
+        )
+    ):
+        window = fund_list.pop()
+
+    if len(fund_list) < 2:
+        err_prefix = t("common.error_prefix", code="config_error")
+        console.print(
+            f"[red]{err_prefix}[/red] En az 2 fon kodu girin (ör. compare F1 F2 [F3 ...])."
+        )
+        raise typer.Exit(code=1)
+
+    if len(fund_list) >= 3:
+        try:
+            with console.status("[cyan]Çoklu fon matrisi hazırlanıyor...[/cyan]"):
+                from mergen.cli.render_compare import (
+                    render_multi_compare_json,
+                    render_multi_compare_markdown,
+                    render_multi_compare_rich,
+                )
+                from mergen.pipeline.compare_service import run_compare_many
+
+                multi_report = run_compare_many(
+                    paths,
+                    fund_list,
+                    window=window,
+                    date_from=date_from,
+                    date_to=date_to,
+                    as_of=as_of,
+                )
+        except (EngineError, ValueError) as exc:
+            code = exc.code if isinstance(exc, EngineError) else "config_error"
+            msg = exc.message if isinstance(exc, EngineError) else str(exc)
+            console.print(f"[red]{t('common.error_prefix', code=code)}[/red] {msg}")
+            raise typer.Exit(code=1) from exc
+
+        if chosen_fmt == "json":
+            rendered = render_multi_compare_json(multi_report)
+            if out is not None:
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_text(rendered, encoding="utf-8")
+                console.print(f"[green]{escape(t('analyze.saved_file', path=out))}[/green]")
+            else:
+                typer.echo(rendered)
+            return
+        if chosen_fmt == "markdown":
+            rendered = render_multi_compare_markdown(multi_report)
+            if out is not None:
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_text(rendered, encoding="utf-8")
+                console.print(f"[green]{escape(t('analyze.saved_file', path=out))}[/green]")
+            else:
+                typer.echo(rendered)
+            return
+        render_multi_compare_rich(console, multi_report)
+        if out is not None:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(render_multi_compare_markdown(multi_report), encoding="utf-8")
+            console.print(f"[green]{escape(t('analyze.saved_file', path=out))}[/green]")
+        return
+
+    fund_left, fund_right = fund_list[0], fund_list[1]
     try:
         with console.status("[cyan]Fonlar karşılaştırılıyor...[/cyan]"):
             from mergen.cli.render_compare import (

@@ -13,6 +13,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "report_to_dict": ("mergen.pipeline.analyze_service", "report_to_dict"),
     "run_analyze": ("mergen.pipeline.analyze_service", "run_analyze"),
     "run_compare": ("mergen.pipeline.compare_service", "run_compare"),
+    "run_compare_many": ("mergen.pipeline.compare_service", "run_compare_many"),
     "DemoSummary": ("mergen.pipeline.demo_service", "DemoSummary"),
     "build_demo_workspace": ("mergen.pipeline.demo_service", "build_demo_workspace"),
     "FileDropItemResult": ("mergen.pipeline.file_drop_service", "FileDropItemResult"),

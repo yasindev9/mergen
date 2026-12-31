@@ -1,4 +1,4 @@
-"""Fifteen strictly read-only MCP tools (`mode=ro` + `PRAGMA query_only = ON`)."""
+"""Sixteen strictly read-only MCP tools (`mode=ro` + `PRAGMA query_only = ON`)."""
 
 from __future__ import annotations
 
@@ -35,6 +35,7 @@ from mergen.pipeline import (
     report_to_dict,
     run_analyze,
     run_compare,
+    run_compare_many,
 )
 from mergen.pipeline.market_service import get_market_snapshot as _get_market_snapshot
 from mergen.storage import EntityRepository, open_readonly_connection
@@ -1301,6 +1302,46 @@ def register_read_tools(
             )
         except Exception as exc:
             return error_envelope(exc, mode=mode, method="compare_funds")
+
+    @server.tool(
+        name="compare_many",
+        description=(
+            "Compare 2+ synced funds as a neutral matrix (equivalent to "
+            "`mergen compare F1 F2 [F3 ...]`) strictly read-only across their intersecting "
+            "date range. Returns per-fund nominal/real return (CPI), max drawdown, positive-day %, "
+            "daily volatility, BIST 100 beta (lag=+1), net flow, top-5 & max single holding %, "
+            "HHI, KAP annual management fee, official SPK match count, and flow-divergence count. "
+            "Leaves `compare_funds(left_fund, right_fund)` unchanged for pairwise overlap analysis."
+        ),
+        annotations=_RO_ANNOTATIONS,
+    )
+    def compare_many_tool(
+        funds: list[str],
+        window: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        as_of: str | None = None,
+    ) -> dict[str, Any]:
+        try:
+            _require_db(paths)
+            report = run_compare_many(
+                paths,
+                funds,
+                window=window,
+                date_from=date_from,
+                date_to=date_to,
+                as_of=as_of,
+            )
+            return build_envelope(
+                "ok",
+                report,
+                as_of=report.window.as_of_iso,
+                window=f"{report.window.start_iso}..{report.window.end_iso}",
+                method="compare_many",
+                mode=mode,
+            )
+        except Exception as exc:
+            return error_envelope(exc, mode=mode, method="compare_many")
 
     @server.tool(
         name="get_market_snapshot",

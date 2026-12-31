@@ -12,8 +12,15 @@ from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
-from mergen.analysis.compare import FundComparisonReport
-from mergen.cli.render_analyze import _clip_label, _fmt_money_plain, _hbar, _pct_style
+from mergen.analysis.compare import FundComparisonReport, MultiFundComparisonReport
+from mergen.cli.render_analyze import (
+    _clip_label,
+    _fmt_money,
+    _fmt_money_plain,
+    _hbar,
+    _pct_style,
+    _short_ticker_chip,
+)
 from mergen.i18n import t
 
 
@@ -280,6 +287,247 @@ def render_compare_markdown(report: FundComparisonReport) -> str:
                 f"| {row.ticker} | {row.name} | {row.left_weight_pct:.2f} | "
                 f"{row.right_weight_pct:.2f} | {row.overlap_weight_pct:.2f} |"
             )
+    if report.notes:
+        lines.append("")
+        for note in report.notes:
+            lines.append(f"> Not: {note}")
+    lines.extend(["", f"_{t('analyze.neutral_disclaimer')}_", ""])
+    return "\n".join(lines)
+
+
+def multi_compare_report_to_dict(report: MultiFundComparisonReport) -> dict[str, Any]:
+    """Serialize `MultiFundComparisonReport` to a JSON-safe dictionary."""
+    return asdict(report)
+
+
+def render_multi_compare_json(report: MultiFundComparisonReport) -> str:
+    """Render multi-fund comparison matrix as formatted JSON."""
+    return json.dumps(
+        multi_compare_report_to_dict(report), ensure_ascii=False, indent=2, default=str
+    )
+
+
+def _short_profile_label(label: str) -> str:
+    low = label.lower()
+    if "katılım" in low and "hisse" in low:
+        return "Katılım H."
+    if "katılım" in low and ("maden" in low or "altın" in low):
+        return "Kat. Altın"
+    if "maden" in low or "altın" in low:
+        return "Altın"
+    if "yabancı" in low:
+        return "Yabancı H."
+    if "para piyasası" in low:
+        return "Para Piy."
+    if "hisse" in low:
+        return "Hisse"
+    return _clip_label(label, 14)
+
+
+def _fmt_max_holding(
+    code: str | None,
+    pct: float | None,
+    isin: str | None,
+) -> str:
+    if not code or pct is None:
+        return "-"
+    chip = _short_ticker_chip(code, isin)
+    return f"{chip} %{pct:.1f}"
+
+
+def render_multi_compare_rich(console: Console, report: MultiFundComparisonReport) -> None:
+    """Render 80-col transpose comparison matrix (metrics as rows, funds as columns)."""
+    w = report.window
+    codes = " · ".join(f.fund_code for f in report.funds)
+    header_lines = [
+        f"[bold cyan]{escape(codes)}[/bold cyan]  ·  Çoklu Fon Kıyas Matrisi",
+        f"{t('analyze.period')}: {w.start_iso} → {w.end_iso} ({w.label})  ·  "
+        f"{t('analyze.cutoff')}: {w.as_of_iso}",
+    ]
+    if report.cpi_period_pct is not None and report.cpi_from_date and report.cpi_to_date:
+        header_lines.append(
+            f"TÜFE ref.: {report.cpi_period_pct:+.1f}% "
+            f"({report.cpi_from_date[:7]}→{report.cpi_to_date[:7]})"
+        )
+    for f in report.funds:
+        header_lines.append(
+            f"[bold]{escape(f.fund_code)}:[/bold] {escape(_clip_label(f.fund_name, 56))}"
+        )
+    console.print(Panel("\n".join(header_lines), border_style="cyan", box=box.ROUNDED))
+
+    # Chunk at 4 funds per table when >5 funds so columns stay crisp inside 80-col terminals.
+    chunk_size = 5 if len(report.funds) <= 5 else 4
+    for start_idx in range(0, len(report.funds), chunk_size):
+        chunk = report.funds[start_idx : start_idx + chunk_size]
+        tbl = Table(box=box.SIMPLE, pad_edge=False, show_header=True, header_style="bold")
+        tbl.add_column("Gösterge", style="bold", no_wrap=True)
+        for f in chunk:
+            tbl.add_column(f.fund_code, justify="right", no_wrap=True)
+
+        tbl.add_row("Profil", *(escape(_short_profile_label(f.profile_label)) for f in chunk))
+        tbl.add_row(
+            "Nominal Getiri",
+            *(
+                "[yellow]0 TL / durma[/yellow]"
+                if (f.nominal_return_pct is None and f.zero_value_date is not None)
+                else _pct_style(f.nominal_return_pct)
+                for f in chunk
+            ),
+        )
+        tbl.add_row("Reel Getiri", *(_pct_style(f.real_return_pct) for f in chunk))
+        tbl.add_row(
+            "Max Drawdown",
+            *(
+                f"{f.max_drawdown_pct:.1f}%" if f.max_drawdown_pct is not None else "-"
+                for f in chunk
+            ),
+        )
+        tbl.add_row(
+            "Pozitif Gün %",
+            *(
+                f"%{f.positive_day_pct:.1f}" if f.positive_day_pct is not None else "-"
+                for f in chunk
+            ),
+        )
+        tbl.add_row(
+            "Günlük Oynaklık",
+            *(
+                f"%{f.daily_volatility_pct:.2f}" if f.daily_volatility_pct is not None else "-"
+                for f in chunk
+            ),
+        )
+        tbl.add_row(
+            "BIST 100 Beta",
+            *(f"{f.bist100_beta:.2f}" if f.bist100_beta is not None else "-" for f in chunk),
+        )
+        tbl.add_row(
+            "Net Para Akışı",
+            *(_fmt_money(f.net_flow_try) if f.net_flow_try is not None else "-" for f in chunk),
+        )
+        tbl.add_row(
+            "İlk 5 Kıymet %",
+            *(
+                f"%{f.top5_weight_pct:.1f}" if f.top5_weight_pct is not None else "-"
+                for f in chunk
+            ),
+        )
+        tbl.add_row(
+            "Tek Kıymet Max",
+            *(
+                escape(
+                    _fmt_max_holding(
+                        f.max_single_holding_code,
+                        f.max_single_holding_pct,
+                        f.max_single_holding_isin,
+                    )
+                )
+                for f in chunk
+            ),
+        )
+        tbl.add_row(
+            "HHI",
+            *(f"{f.hhi:.3f}" if f.hhi is not None else "-" for f in chunk),
+        )
+        tbl.add_row(
+            "Yıllık Ücret",
+            *(
+                f"%{f.mgmt_fee_annual_pct:.2f}" if f.mgmt_fee_annual_pct is not None else "-"
+                for f in chunk
+            ),
+        )
+        tbl.add_row("SPK Kayıt", *(str(f.spk_count) for f in chunk))
+        tbl.add_row("Akış Ayrışması", *(f"{f.divergence_count}g" for f in chunk))
+        console.print(tbl)
+
+    for note in report.notes:
+        console.print(f"[yellow]Not:[/yellow] {escape(note)}")
+    console.print(f"\n[dim]{t('analyze.neutral_disclaimer')}[/dim]")
+
+
+def render_multi_compare_markdown(report: MultiFundComparisonReport) -> str:
+    """Render multi-fund comparison matrix as Markdown."""
+    w = report.window
+    header_codes = " · ".join(f.fund_code for f in report.funds)
+    cols_hdr = " | ".join(f.fund_code for f in report.funds)
+    cols_sep = " | ".join("---:" for _ in report.funds)
+    lines = [
+        f"# {header_codes} — Çoklu Fon Kıyas Matrisi",
+        "",
+        f"- **Ortak dönem:** `{w.start_iso}` → `{w.end_iso}` (`{w.label}`)",
+        f"- **Veri kesiti (`as_of`):** `{w.as_of_iso}`",
+        "",
+        f"| Gösterge | {cols_hdr} |",
+        f"| :--- | {cols_sep} |",
+        "| Profil | " + " | ".join(f.profile_label for f in report.funds) + " |",
+        "| Nominal Getiri | "
+        + " | ".join(
+            "0 TL / durma"
+            if (f.nominal_return_pct is None and f.zero_value_date is not None)
+            else _fmt_pct_plain(f.nominal_return_pct)
+            for f in report.funds
+        )
+        + " |",
+        "| Reel Getiri (TÜFE) | "
+        + " | ".join(_fmt_pct_plain(f.real_return_pct) for f in report.funds)
+        + " |",
+        "| Max Drawdown | "
+        + " | ".join(
+            f"{f.max_drawdown_pct:.1f}%" if f.max_drawdown_pct is not None else "-"
+            for f in report.funds
+        )
+        + " |",
+        "| Pozitif Gün % | "
+        + " | ".join(
+            f"%{f.positive_day_pct:.1f}" if f.positive_day_pct is not None else "-"
+            for f in report.funds
+        )
+        + " |",
+        "| Günlük Oynaklık | "
+        + " | ".join(
+            f"%{f.daily_volatility_pct:.2f}" if f.daily_volatility_pct is not None else "-"
+            for f in report.funds
+        )
+        + " |",
+        "| BIST 100 Beta | "
+        + " | ".join(
+            f"{f.bist100_beta:.2f}" if f.bist100_beta is not None else "-"
+            for f in report.funds
+        )
+        + " |",
+        "| Net Para Akışı | "
+        + " | ".join(
+            _fmt_money(f.net_flow_try) if f.net_flow_try is not None else "-"
+            for f in report.funds
+        )
+        + " |",
+        "| İlk 5 Kıymet % | "
+        + " | ".join(
+            f"%{f.top5_weight_pct:.1f}" if f.top5_weight_pct is not None else "-"
+            for f in report.funds
+        )
+        + " |",
+        "| Tek Kıymet Max | "
+        + " | ".join(
+            _fmt_max_holding(
+                f.max_single_holding_code,
+                f.max_single_holding_pct,
+                f.max_single_holding_isin,
+            )
+            for f in report.funds
+        )
+        + " |",
+        "| Yoğunlaşma (HHI) | "
+        + " | ".join(f"{f.hhi:.3f}" if f.hhi is not None else "-" for f in report.funds)
+        + " |",
+        "| Yıllık Ücret | "
+        + " | ".join(
+            f"%{f.mgmt_fee_annual_pct:.2f}" if f.mgmt_fee_annual_pct is not None else "-"
+            for f in report.funds
+        )
+        + " |",
+        "| SPK Kayıt | " + " | ".join(str(f.spk_count) for f in report.funds) + " |",
+        "| Akış Ayrışması | " + " | ".join(f"{f.divergence_count}g" for f in report.funds) + " |",
+    ]
     if report.notes:
         lines.append("")
         for note in report.notes:
