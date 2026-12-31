@@ -20,7 +20,7 @@ _IGNORE_SHORT_TICKERS = frozenset(
 _DATE_TOKEN_RE = re.compile(r"\d{2}/\d{2}/\d{2,4}")
 _NOISE_NAME_RE = re.compile(r"^[-/]+$|^TL$|^USD$|^EUR$")
 
-# Normalized horizontal column boundaries validated against RBH PDR page 2 (width=2105px).
+# Normalized horizontal column boundaries for standard KAP PDR page 2 (width=2105px).
 _TOTAL_VALUE_X = (0.785, 0.880)
 _GROUP_PCT_X = (0.880, 0.916)
 _TOTAL_PCT_X = (0.916, 0.955)
@@ -249,7 +249,7 @@ def _extract_ticker_and_name(left_texts: list[str], isin: str) -> tuple[str, str
         name = " ".join([split_match.group("rest"), *rest_parts]).strip()
         return ticker, name
 
-    # Common OCR quirk on RBH PDR: `ALBRKALBARAKATURK` or `ALCTLTELETAS`
+    # Common OCR quirk on scanned PDRs: fused ticker + issuer prefix token.
     # Turkish equity ISINs start with `TRE`/`TRA`/`TRD` followed by the issuer stem.
     isin_stem = re.sub(r"\d+", "", isin[3:8])
     if len(isin_stem) >= 3:

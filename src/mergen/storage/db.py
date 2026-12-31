@@ -1,5 +1,7 @@
 """SQLite connection setup (WAL write / mode=ro read-only) and SQL migration runner."""
 
+# Author: Yasin Durak | https://github.com/yasindev9/mergen
+
 from __future__ import annotations
 
 import sqlite3

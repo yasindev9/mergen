@@ -1,6 +1,13 @@
 # AGENTS.md — Using `mergen` via MCP or CLI
 
 `mergen` is a local-first, deterministic, LLM-free financial disclosure and investment fund research engine built around SQLite (`workspace.db`).
+Author: Yasin Durak · https://github.com/yasindev9/mergen
+
+## One-Command Local Setup
+
+- **Windows:** `.\install.ps1` (installs all extras including `parse-html`, `parse-pdf`, `parse-xlsx`, `parse-ocr`, `ml` and adds `mergen` globally via `uv tool`).
+- **macOS/Linux:** `./install.sh`
+- Copy `.env.example` → `.env` at the repo root and set `TCMB_EVDS_API_KEY` for EVDS3 series.
 
 ## Two-Mode MCP Server
 

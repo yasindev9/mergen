@@ -706,7 +706,7 @@ def _match_prepared(
     auto_threshold: float = 88.0,
     review_threshold: float = 78.0,
 ) -> SpkMatch | None:
-    # 1) Explicit ticker inside parentheses — e.g. `(ENJSA)`, `(KRGYO)`, `(RBH)`.
+    # 1) Explicit ticker inside parentheses — e.g. `(ENJSA)`, `(KRGYO)`, `(FUND)`.
     if pt.ticker_re is not None and pt.ticker_re.search(ev_prep.raw_upper):
         return SpkMatch(status="matched", method="exact_ticker", score=100.0)
 

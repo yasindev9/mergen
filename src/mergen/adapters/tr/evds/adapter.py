@@ -1,4 +1,6 @@
-"""TCMB EVDS3 adapter: fetches BIST 100 price and total-return daily index series."""
+"""TCMB EVDS3 adapter: BIST indices, gold, FX, AOFM policy rate, and monthly CPI (2025=100)."""
+
+# Author: Yasin Durak | https://github.com/yasindev9/mergen
 
 from __future__ import annotations
 

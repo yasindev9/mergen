@@ -1,4 +1,6 @@
-"""KAP monthly Portfolio Distribution Report (PDR) adapter for RBH."""
+"""KAP monthly Portfolio Distribution Report (PDR) adapter."""
+
+# Author: Yasin Durak | https://github.com/yasindev9/mergen
 
 from __future__ import annotations
 
@@ -218,7 +220,9 @@ class KapPdrAdapter:
     ) -> Iterator[RawRecord]:
         del target_companies
         seen_existing = existing_ids or set()
-        code = (fund_code or "RBH").strip().upper()
+        if not fund_code or not fund_code.strip():
+            raise ConfigError("KAP PDR sync için fon kodu (--fund) gerekli.")
+        code = fund_code.strip().upper()
         ts = fetched_at or utc_now_iso()
         since_iso = since.isoformat()
         until_iso = until.isoformat()

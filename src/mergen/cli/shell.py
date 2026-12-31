@@ -1,5 +1,7 @@
 """Interactive `mergen>` console shell (REPL) reusing existing Typer commands."""
 
+# Author: Yasin Durak | https://github.com/yasindev9/mergen
+
 from __future__ import annotations
 
 import os
@@ -14,7 +16,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.panel import Panel
 
-from mergen import __version__
+from mergen import __author__, __version__
 from mergen.config import WorkspacePaths
 from mergen.config.settings import WORKSPACE_ENV_VAR
 from mergen.i18n import t
@@ -62,7 +64,8 @@ def _print_banner(console: Console, paths: WorkspacePaths) -> None:
             funds_label = t("shell.no_funds")
 
     body = (
-        f"[bold cyan]mergen[/bold cyan] v{__version__}  ·  {t('app.tagline')}\n\n"
+        f"[bold cyan]mergen[/bold cyan] v{__version__}  ·  {t('app.tagline')}\n"
+        f"[dim]{__author__} · github.com/yasindev9/mergen[/dim]\n\n"
         f"{t('shell.label_db'):14s}: {escape(db_info)}\n"
         f"{t('shell.label_funds'):14s}: {escape(funds_label)}\n\n"
         f"[dim]{t('shell.hints')}[/dim]"

@@ -99,7 +99,7 @@ class CoOccurrencePair:
 
 @dataclass(frozen=True)
 class GraphSignalsReport:
-    """Combined Phase 3B pure graph & single-item co-occurrence output."""
+    """Combined pure graph metrics & single-item co-occurrence output."""
 
     node_count: int
     edge_count: int
@@ -246,7 +246,7 @@ def find_shared_holdings(
     as_of: str | None = None,
     active_only: bool = True,
 ) -> list[tuple[str, tuple[str, ...]]]:
-    """Identify companies held via `HOLDS` by two or more distinct funds (Faz 4 ready)."""
+    """Identify companies held via `HOLDS` by two or more distinct funds."""
     holders: dict[str, set[str]] = defaultdict(set)
     for edge in edges:
         if edge.relation_type != "HOLDS":
@@ -362,7 +362,7 @@ def compute_graph_signals(
     top_k: int = 10,
     max_pairs: int = 20,
 ) -> GraphSignalsReport:
-    """Compute Phase 3B official-graph metrics and single-item co-occurrences."""
+    """Compute official-graph metrics and single-item co-occurrences."""
     graph = build_official_graph(edges, entity_labels, as_of=as_of, active_only=active_only)
     top_nodes = tuple(compute_graph_metrics(graph, entity_labels, top_k=top_k))
     shared = tuple(find_shared_holdings(edges, entity_labels, as_of=as_of, active_only=active_only))

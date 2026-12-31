@@ -1,5 +1,7 @@
 """Workspace paths, default config.toml, and local .env loader."""
 
+# Author: Yasin Durak | https://github.com/yasindev9/mergen
+
 from __future__ import annotations
 
 import os
@@ -34,7 +36,7 @@ tr_kap_oda = 0.5
 tr_tcmb_ppk = 0.5
 
 [analysis]
-# Faz 0 doğrulamasına göre TEFAS fiyat serisi BIST'e +1 iş günü gecikmeli yansır
+# TEFAS fiyat serisi BIST kapanışını +1 iş günü gecikmeli yansıtır
 default_benchmark_lag = 1
 equity_fund_min_weight_pct = 40.0
 rolling_beta_window_days = 60

@@ -1,5 +1,7 @@
 """Analyze orchestration: gathers DB facts read-only, runs pure analysis, saves metrics."""
 
+# Author: Yasin Durak | https://github.com/yasindev9/mergen
+
 from __future__ import annotations
 
 import json
@@ -1074,7 +1076,7 @@ def run_analyze(
             is_fund=True,
         )
         # Build complete per-company holding weight history across all snapshots <= as_of
-        # so SPK items can state clearly whether RBH held, exited, or later added the stock.
+        # so SPK items can state clearly whether the fund held, exited, or later added the stock.
         holding_history: dict[str, list[tuple[str, float | None]]] = {}
         for eid in company_meta:
             holding_history[eid] = [
@@ -1100,7 +1102,7 @@ def run_analyze(
             review_threshold=float(cfg["review_threshold"]),
         )
 
-        # Phase 3A: Robust MAD z-score & ±N trading-day event windows (pure)
+        # Robust MAD z-score & ±N trading-day event windows (pure)
         primary_idx_pts = next(
             (pts for _, adj, pts in benchmark_series if adj == "total_return"),
             benchmark_series[0][2] if benchmark_series else None,
@@ -1139,7 +1141,7 @@ def run_analyze(
             window_days=int(cfg["event_window_days"]),
         )
 
-        # Phase 3B: Official-graph centrality (`networkx`) & single-item co-occurrence (pure)
+        # Official-graph centrality (`networkx`) & single-item co-occurrence (pure)
         label_rows = ro.execute(
             "SELECT id, primary_code, canonical_name, entity_type FROM entities"
         ).fetchall()
@@ -1188,7 +1190,7 @@ def run_analyze(
             max_pairs=10,
         )
 
-        # Phase 3C: Optional `[ml]` multivariate anomaly consensus (pure, graceful skip)
+        # Optional `[ml]` multivariate anomaly consensus (pure, graceful skip)
         ml_report = detect_multivariate_anomalies(
             profile=metrics.profile,
             nav_points=nav_pts,

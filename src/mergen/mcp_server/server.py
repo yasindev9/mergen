@@ -1,5 +1,7 @@
 """Two-mode local stdio MCP server (`mode=ro` default, opt-in `--allow-write`)."""
 
+# Author: Yasin Durak | https://github.com/yasindev9/mergen
+
 from __future__ import annotations
 
 from typing import Any

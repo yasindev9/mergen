@@ -2,6 +2,7 @@
 name = "mergen"
 version = "0.1.0"
 description = "Local-first, evidence-backed financial disclosure and fund research engine."
+authors = [{ name = "Yasin Durak" }]
 requires-python = ">=3.12"
 dependencies = [
     "pydantic>=2.7",
@@ -40,6 +41,10 @@ dev = [
     "ruff>=0.6",
     "mypy>=1.11",
 ]
+
+[project.urls]
+Homepage = "https://github.com/yasindev9/mergen"
+Repository = "https://github.com/yasindev9/mergen"
 
 [project.scripts]
 mergen = "mergen.cli.app:app"

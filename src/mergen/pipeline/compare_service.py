@@ -1,4 +1,6 @@
-"""Read-only orchestration service for `mergen compare F1 F2`."""
+"""Read-only orchestration service for `mergen compare` (2-fund and multi-fund matrix)."""
+
+# Author: Yasin Durak | https://github.com/yasindev9/mergen
 
 from __future__ import annotations
 

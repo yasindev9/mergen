@@ -1,5 +1,7 @@
 """mergen CLI (typer + rich)."""
 
+# Author: Yasin Durak | https://github.com/yasindev9/mergen
+
 from __future__ import annotations
 
 import sys
@@ -13,7 +15,7 @@ from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
-from mergen import __version__
+from mergen import __author__, __version__
 from mergen.cli.shell import (
     clear_terminal_scrollback,
     run_interactive_shell,
@@ -53,7 +55,8 @@ def _activate_workspace_language(workspace: Path | None = None) -> WorkspacePath
 def _render_help() -> None:
     console.print(
         Panel.fit(
-            f"[bold cyan]mergen[/bold cyan] v{__version__}\n"
+            f"[bold cyan]mergen[/bold cyan] v{__version__}  ·  "
+            f"[dim]{__author__} · github.com/yasindev9/mergen[/dim]\n"
             f"{t('app.tagline')}\n"
             f"[dim]{t('help.prefix_note')}[/dim]",
             border_style="cyan",
@@ -1382,9 +1385,9 @@ def mcp_command(
         typer.Option(
             "--allow-write",
             help=(
-                "Varsayılan kapalıdır. Açıldığında +4 kontrollü yazma/sync aracını "
-                "etkinleştirir (sync_fund <=366g, parse_workspace, import_file_drop, "
-                "manage_review). Yıkıcı clear yalnızca CLI'da kalır."
+                "Varsayılan kapalıdır. Açıldığında +5 kontrollü yazma/sync aracını "
+                "etkinleştirir (sync_fund <=366g, sync_market <=366g, parse_workspace, "
+                "import_file_drop, manage_review). Yıkıcı clear yalnızca CLI'da kalır."
             ),
         ),
     ] = False,

@@ -29,10 +29,10 @@ def _get_ocr_engine() -> Any:
     if _OCR_ENGINE is None:
         from rapidocr_onnxruntime import RapidOCR
 
-        # Benchmarked on RBH Nov 2026 PDR (16 logical CPUs): disabling 180-deg
+        # Benchmarked on scanned monthly PDRs (16 logical CPUs): disabling 180-deg
         # orientation cls, capping intra-op threads at 6, rec_batch_num=2, and a
         # 40px white border cut OCR from 71.32s -> 11.69s (~6.1x) while recovering
-        # edge rows like LMKDC (35/35 exact, 0 diffs).
+        # edge rows cleanly.
         _OCR_ENGINE = RapidOCR(
             use_cls=False,
             intra_op_num_threads=_optimal_intra_threads(),

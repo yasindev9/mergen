@@ -21,7 +21,7 @@ from mergen.analysis.fund_metrics import TimePoint
 class SimulatedLotInput:
     """Single user-supplied purchase lot (never stored in SQLite)."""
 
-    asset: str  # fund code (e.g. "RBH") OR "GOLD_GRAM" | "USD" | "EUR"
+    asset: str  # fund code (e.g. "FUND1") OR "GOLD_GRAM" | "USD" | "EUR"
     purchase_date: str  # YYYY-MM-DD
     amount_try: float
     spread_pct: float = 0.0

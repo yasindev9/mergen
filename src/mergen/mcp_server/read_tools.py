@@ -533,7 +533,7 @@ def register_read_tools(
                     "not_found",
                     [],
                     reason="No parsed funds exist in workspace.db yet.",
-                    suggested_cli_command="mergen sync 2026/06 --fund RBH && mergen parse",
+                    suggested_cli_command="mergen sync 2026/06 --fund <FUND> (then mergen parse)",
                     as_of=as_of,
                     method="list_funds",
                     mode=mode,
@@ -1747,7 +1747,7 @@ def register_read_tools(
             "real-return / break-even calculator (zero DB writes, zero personal data stored, "
             "zero investment advice). Pass `lots` as a list of objects: "
             "`{asset, date, amount_try, spread_pct?, is_tefas_traded?}`, where `asset` is a "
-            "local fund code (e.g. `RBH`), `GOLD_GRAM` (`TP.ALTINPIYASA.KAP02 / 1000`), "
+            "local fund code (e.g. `FUND1`), `GOLD_GRAM` (`TP.ALTINPIYASA.KAP02 / 1000`), "
             "`USD` (`TP.DK.USD.A.YTL`), or `EUR` (`TP.DK.EUR.A.YTL`)."
         ),
         annotations=_RO_ANNOTATIONS,

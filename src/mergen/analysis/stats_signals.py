@@ -88,7 +88,7 @@ class EventWindowResult:
 
 @dataclass(frozen=True)
 class StatsSignalsReport:
-    """Combined Phase 3A pure statistical output for a fund over the active window."""
+    """Combined pure statistical output for a fund over the active window."""
 
     daily_anomalies: tuple[SeriesAnomalySummary, ...]
     event_windows: tuple[EventWindowResult, ...]
@@ -448,7 +448,7 @@ def compute_stats_signals(
     window_days: int = 5,
     min_points: int = 20,
 ) -> StatsSignalsReport:
-    """Compute Phase 3A robust MAD z-scores and `[-N, +N]` event windows."""
+    """Compute robust MAD z-scores and `[-N, +N]` trading-day event windows."""
     clean_nav = _clean_sorted(nav_points)
     nav_rets = [TimePoint(d, r * 100.0) for d, r in _daily_returns(clean_nav)]
     daily_flows = compute_daily_net_flows(clean_nav, aum_points)
