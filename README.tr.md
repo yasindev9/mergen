@@ -1,11 +1,19 @@
-# mergen
+<p align="center">
+  <img src="assets/logo.png" alt="mergen logo" width="88" />
+</p>
 
-[English](README.md) · **Türkçe**
+<h1 align="center">mergen</h1>
 
-[![CI](https://github.com/yasindev9/mergen/actions/workflows/ci.yml/badge.svg)](https://github.com/yasindev9/mergen/actions/workflows/ci.yml)
-![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue)
-![License AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)
-![MCP](https://img.shields.io/badge/MCP-16%20RO%20%2F%20%2B5%20Write-teal)
+<p align="center">
+  <a href="README.md">English</a> · <strong>Türkçe</strong>
+</p>
+
+<p align="center">
+  <a href="https://github.com/yasindev9/mergen/actions/workflows/ci.yml"><img src="https://github.com/yasindev9/mergen/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <img src="https://img.shields.io/badge/python-3.12%2B-blue" alt="Python 3.12+" />
+  <img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="License AGPL-3.0" />
+  <img src="https://img.shields.io/badge/MCP-16%20RO%20%2F%20%2B5%20Write-teal" alt="MCP" />
+</p>
 
 Yatırım fonları ve kamusal sermaye piyasası bildirimleri için yerel öncelikli, modüler, deterministik ve LLM'siz araştırma motoru. Fon, portföy, makro ve düzenleyici kayıtları tek bir SQLite (`workspace.db`) veritabanında toplar; hem terminal (CLI) hem de iki modlu MCP sunucusu üzerinden kanıtlı analiz sunar.
 
@@ -62,15 +70,18 @@ Tek komutla kurulum (tüm opsiyonel paketler dâhil: `parse-html`, `parse-pdf`, 
 
 Bu komut `mergen` aracını `uv tool` üzerinden sistem genelinde kullanılabilir hâle getirir.
 
-### Opsiyonel EVDS3 API Anahtarı
+### EVDS3 API Anahtarı (Önerilen)
 
-TCMB EVDS3 makro, endeks, kur ve TÜFE serileri için repo kökündeki `.env.example` dosyasını `.env` olarak kopyalayıp [TCMB EVDS3](https://evds3.tcmb.gov.tr/) üzerinden ücretsiz aldığınız anahtarı yazın:
+> [!IMPORTANT]
+> [TCMB EVDS3](https://evds3.tcmb.gov.tr/) üzerinden ücretsiz bir API anahtarı almak ~2 dakika sürer ve tüm piyasa/makro yeteneklerini açar: BIST 100 / BIST Tüm endeksleri, USD/EUR, gram altın, AOFM faiz oranları ve reel getiri hesaplamaları için `TÜFE 2025=100` verisi.
+
+Repo kökündeki `.env.example` dosyasını `.env` olarak kopyalayıp anahtarınızı yazın:
 
 ```dotenv
 TCMB_EVDS_API_KEY=evds_api_anahtariniz
 ```
 
-Anahtar olmadan da TEFAS, KAP, SPK ve PPK veri kaynakları çalışır; yalnızca EVDS3 serileri atlanır.
+*(Anahtar olmadan da TEFAS, KAP, SPK ve PPK veri kaynakları çalışır; yalnızca EVDS3 serileri atlanır.)*
 
 ### Arayüz Dili
 

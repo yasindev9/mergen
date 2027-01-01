@@ -1,11 +1,19 @@
-# mergen
+<p align="center">
+  <img src="assets/logo.png" alt="mergen logo" width="88" />
+</p>
 
-**English** · [Türkçe](README.tr.md)
+<h1 align="center">mergen</h1>
 
-[![CI](https://github.com/yasindev9/mergen/actions/workflows/ci.yml/badge.svg)](https://github.com/yasindev9/mergen/actions/workflows/ci.yml)
-![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue)
-![License AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)
-![MCP](https://img.shields.io/badge/MCP-16%20RO%20%2F%20%2B5%20Write-teal)
+<p align="center">
+  <strong>English</strong> · <a href="README.tr.md">Türkçe</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/yasindev9/mergen/actions/workflows/ci.yml"><img src="https://github.com/yasindev9/mergen/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <img src="https://img.shields.io/badge/python-3.12%2B-blue" alt="Python 3.12+" />
+  <img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="License AGPL-3.0" />
+  <img src="https://img.shields.io/badge/MCP-16%20RO%20%2F%20%2B5%20Write-teal" alt="MCP" />
+</p>
 
 A local-first, adapter-based, deterministic, LLM-free research engine for investment funds and public capital-market disclosures. It consolidates fund, portfolio, macro, and regulatory records into a single SQLite file (`workspace.db`) and serves evidence-backed analysis through both a CLI and a two-mode MCP server.
 
@@ -62,15 +70,18 @@ One-command install (includes all optional extras: `parse-html`, `parse-pdf`, `p
 
 This installs `mergen` globally via `uv tool`.
 
-### Optional EVDS3 API Key
+### EVDS3 API Key (Recommended)
 
-For TCMB EVDS3 macro, index, FX, and CPI series, copy `.env.example` to `.env` at the repo root and add a free key from [TCMB EVDS3](https://evds3.tcmb.gov.tr/):
+> [!IMPORTANT]
+> Getting a free API key from [TCMB EVDS3](https://evds3.tcmb.gov.tr/) takes ~2 minutes and unlocks the full benchmark & macro suite: BIST 100 / BIST All indices, USD/EUR, gram gold, policy/AOFM rates, and `TÜFE 2025=100` CPI for real-return calculations.
+
+Copy `.env.example` to `.env` at the repo root and paste your key:
 
 ```dotenv
 TCMB_EVDS_API_KEY=your_evds_api_key
 ```
 
-Without a key, TEFAS, KAP, SPK, and PPK adapters still work normally; only EVDS3 series are skipped.
+*(Without a key, TEFAS, KAP, SPK, and PPK adapters still work normally; only EVDS3 series are skipped.)*
 
 ### Interface Language
 
