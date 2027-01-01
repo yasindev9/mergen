@@ -1,7 +1,5 @@
 """SPK weekly bulletin PDF adapter: downloads PDFs, stores text, splits into events."""
 
-# Author: Yasin Durak | https://github.com/yasindev9/mergen
-
 from __future__ import annotations
 
 import io

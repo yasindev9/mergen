@@ -1,7 +1,5 @@
 """KAP monthly Portfolio Distribution Report (PDR) adapter."""
 
-# Author: Yasin Durak | https://github.com/yasindev9/mergen
-
 from __future__ import annotations
 
 import calendar

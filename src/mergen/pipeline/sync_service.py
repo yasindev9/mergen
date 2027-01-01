@@ -1,7 +1,5 @@
 """Sync orchestration: downloads unmodified records into `raw_records` only."""
 
-# Author: Yasin Durak | https://github.com/yasindev9/mergen
-
 from __future__ import annotations
 
 import json

@@ -1,7 +1,5 @@
 """TEFAS adapter: fetches raw JSON/profile records and parses them offline."""
 
-# Author: Yasin Durak | https://github.com/yasindev9/mergen
-
 from __future__ import annotations
 
 import json

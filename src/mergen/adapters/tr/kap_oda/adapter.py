@@ -1,7 +1,5 @@
 """KAP ODA adapter: fetches public disclosures for portfolio companies from `byCriteria`."""
 
-# Author: Yasin Durak | https://github.com/yasindev9/mergen
-
 from __future__ import annotations
 
 import hashlib

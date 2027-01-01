@@ -1,7 +1,5 @@
 """TCMB PPK (Monetary Policy Committee) meeting dates and press release calendar adapter."""
 
-# Author: Yasin Durak | https://github.com/yasindev9/mergen
-
 from __future__ import annotations
 
 import json

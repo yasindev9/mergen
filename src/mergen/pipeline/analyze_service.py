@@ -1,7 +1,5 @@
 """Analyze orchestration: gathers DB facts read-only, runs pure analysis, saves metrics."""
 
-# Author: Yasin Durak | https://github.com/yasindev9/mergen
-
 from __future__ import annotations
 
 import json
