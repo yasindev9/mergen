@@ -11,11 +11,15 @@ Yatırım fonları ve kamusal sermaye piyasası bildirimleri için yerel önceli
 
 ## Demo
 
+### MCP Sunucusu (AI Agent — önerilen)
+
+https://github.com/user-attachments/assets/c517d50a-f0b3-4232-8af7-dfd283d614e4
+
 ### CLI (`mergen>` etkileşimli kabuk: `market`, `compare`, `analyze`)
 
 https://github.com/user-attachments/assets/9101a4ba-e7e5-4d14-9fbc-37ed8073b008
 
-> *Gösterilen tüm rakamlar kamuya açık TEFAS/KAP/SPK/TCMB kayıtlarından derlenmiştir; yatırım tavsiyesi değildir. MCP demo videosu yakında eklenecek; kurulumdan hemen sonra `mergen demo` ile internetsiz sentetik veri setinde de deneyebilirsiniz.*
+> *Gösterilen tüm rakamlar kamuya açık TEFAS/KAP/SPK/TCMB kayıtlarından derlenmiştir; yatırım tavsiyesi değildir. Kurulumdan hemen sonra `mergen demo` ile internetsiz sentetik veri setinde de deneyebilirsiniz.*
 
 ## Neden `mergen`?
 
@@ -135,7 +139,19 @@ Diğer temel komutlar:
 
 ### İstemci Yapılandırması
 
-MCP destekli istemcinizin yapılandırma dosyasına aşağıdaki bloğu ekleyin (önerilen `--allow-write` modu ile). Yalnızca salt okunur (`mode=ro`) bağlantı istiyorsanız `args` listesinden `"--allow-write"` değerini çıkarmanız yeterlidir:
+Herhangi bir dosya yolu girmeden tek komutla `mergen`'i MCP istemcinize kaydedebilirsiniz:
+
+```bash
+mergen mcp --setup antigravity --allow-write       # Antigravity (~/.gemini/config/mcp_config.json)
+mergen mcp --setup claude --allow-write            # Claude Desktop
+mergen mcp --setup cursor --allow-write            # Cursor (~/.cursor/mcp.json)
+mergen mcp --setup windsurf --allow-write          # Windsurf (~/.codeium/windsurf/mcp_config.json)
+claude mcp add mergen -- mergen mcp --allow-write  # Claude Code
+```
+
+`--setup`, mevcut tüm MCP sunucularını korur (düzenlemeden önce `.bak` yedeği alır). Salt okunur (`mode=ro`) mod için `--allow-write` bayrağını çıkarmanız yeterlidir.
+
+Diğer MCP istemcileri için yapılandırma dosyasına bu bloğu elle ekleyebilirsiniz:
 
 ```json
 {

@@ -11,11 +11,15 @@ A local-first, adapter-based, deterministic, LLM-free research engine for invest
 
 ## Demo
 
+### MCP Server (AI Agent — recommended)
+
+https://github.com/user-attachments/assets/c517d50a-f0b3-4232-8af7-dfd283d614e4
+
 ### CLI (`mergen>` interactive shell: `market`, `compare`, `analyze`)
 
 https://github.com/user-attachments/assets/9101a4ba-e7e5-4d14-9fbc-37ed8073b008
 
-> *All figures shown are fetched from public TEFAS/KAP/SPK/TCMB records; not investment advice. MCP demo video coming soon — you can also run `mergen demo` right after install for an offline synthetic walkthrough.*
+> *All figures shown are fetched from public TEFAS/KAP/SPK/TCMB records; not investment advice. You can also run `mergen demo` right after install for an offline synthetic walkthrough.*
 
 ## Why `mergen`?
 
@@ -135,7 +139,19 @@ Other core commands:
 
 ### Client Configuration
 
-Add the block below to your MCP client configuration (using the recommended `--allow-write` mode). Remove `"--allow-write"` from `args` if you want strictly read-only (`mode=ro`) access:
+Register `mergen` with one command (no hardcoded folder paths required):
+
+```bash
+mergen mcp --setup antigravity --allow-write       # Antigravity (~/.gemini/config/mcp_config.json)
+mergen mcp --setup claude --allow-write            # Claude Desktop
+mergen mcp --setup cursor --allow-write            # Cursor (~/.cursor/mcp.json)
+mergen mcp --setup windsurf --allow-write          # Windsurf (~/.codeium/windsurf/mcp_config.json)
+claude mcp add mergen -- mergen mcp --allow-write  # Claude Code
+```
+
+`--setup` preserves all existing MCP servers (creating a `.bak` backup before editing). Omit `--allow-write` to register strictly read-only mode (`mode=ro`).
+
+For any other MCP client, add this block manually:
 
 ```json
 {
