@@ -322,5 +322,12 @@
   "profile.short_gold": "Altın",
   "profile.short_foreign_equity": "Yabancı H.",
   "profile.short_money_market": "Para Piy.",
-  "profile.short_equity": "Hisse"
+  "profile.short_equity": "Hisse",
+  "mcp.setup_title": "mergen MCP Kurulumu",
+  "mcp.setup_ok": "'mergen' sunucusu {client} MCP yapılandırmasına eklendi.",
+  "mcp.setup_file": "Dosya",
+  "mcp.setup_mode": "Mod",
+  "mcp.setup_backup": "Yedek",
+  "mcp.setup_restart": "mergen araçlarının etkinleşmesi için {client} istemcisini yeniden başlatın veya yenileyin.",
+  "mcp.info_tip_setup": "İpucu: Otomatik kayıt için 'mergen mcp --setup antigravity --allow-write' (istemciler: antigravity, claude, cursor, windsurf)."
 }

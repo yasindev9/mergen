@@ -8,6 +8,7 @@ Author: Yasin Durak · https://github.com/yasindev9/mergen
 - **Windows:** `.\install.ps1` (installs all extras including `parse-html`, `parse-pdf`, `parse-xlsx`, `parse-ocr`, `ml` and adds `mergen` globally via `uv tool`).
 - **macOS/Linux:** `./install.sh`
 - Copy `.env.example` → `.env` at the repo root and set `TCMB_EVDS_API_KEY` for EVDS3 series.
+- **Register MCP client (zero manual paths):** `mergen mcp --setup antigravity --allow-write` (also supports `claude`, `cursor`, `windsurf`; for Claude Code: `claude mcp add mergen -- mergen mcp --allow-write`). Existing MCP entries are preserved and backed up.
 
 ## Two-Mode MCP Server
 

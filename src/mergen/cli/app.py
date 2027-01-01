@@ -66,7 +66,7 @@ def _render_help() -> None:
             (
                 ("help", t("help.desc_help")),
                 ("shell", t("help.desc_shell")),
-                ("mcp [--allow-write]", t("help.desc_mcp")),
+                ("mcp [--allow-write] [--setup <CLIENT>]", t("help.desc_mcp")),
                 ("init [--workspace PATH]", t("help.desc_init")),
                 ("demo [--out PATH]", t("help.desc_demo")),
             ),
@@ -1393,22 +1393,57 @@ def mcp_command(
             help="Etkileşimli terminal kontrolünü atlayıp doğrudan JSON-RPC modunu açar.",
         ),
     ] = False,
+    setup: Annotated[
+        str | None,
+        typer.Option(
+            "--setup",
+            help="Register mergen in an MCP client config (antigravity, claude, cursor, windsurf).",
+        ),
+    ] = None,
     workspace: Annotated[
         Path | None,
         typer.Option("--workspace", help="Özel çalışma alanı klasörü yolu."),
     ] = None,
 ) -> None:
     """Yerel stdio MCP sunucusunu başlatır (varsayılan: salt okunur mode=ro)."""
+    if setup is not None:
+        try:
+            _activate_workspace_language(workspace)
+            from mergen.mcp_server.setup import install_mcp_client_config
+
+            res = install_mcp_client_config(
+                setup,
+                allow_write=allow_write,
+                workspace=workspace,
+            )
+            mode_label = "--allow-write (21 tools)" if allow_write else "read_only (16 tools)"
+            lines = [
+                f"[bold green]{t('mcp.setup_ok', client=escape(res.client))}[/bold green]",
+                "",
+                f"{t('mcp.setup_file'):<7}: {escape(str(res.config_path))}",
+                f"{t('mcp.setup_mode'):<7}: {escape(mode_label)}",
+            ]
+            if res.backup_path is not None:
+                lines.append(f"{t('mcp.setup_backup'):<7}: {escape(str(res.backup_path))}")
+            lines.append("")
+            lines.append(f"[dim]{t('mcp.setup_restart', client=escape(res.client))}[/dim]")
+            console.print(
+                Panel.fit("\n".join(lines), title=t("mcp.setup_title"), border_style="cyan")
+            )
+            return
+        except EngineError as exc:
+            console.print(f"[red]{t('common.error_prefix', code=exc.code)}[/red] {exc.message}")
+            raise typer.Exit(code=1) from exc
     if sys.stdin.isatty() and sys.stdout.isatty() and not force_stdio:
         args_list = '["mcp", "--allow-write"]' if allow_write else '["mcp"]'
-        exe_path = escape(str(Path(sys.argv[0]).resolve()))
         console.print(
             Panel.fit(
                 f"{t('mcp.info_line1')}\n"
                 f"{t('mcp.info_line2')}\n\n"
                 f"[bold]{t('mcp.info_cfg_header')}[/bold]\n"
-                f'  "mergen": {{"command": "{exe_path}", "args": {args_list}}}\n\n'
-                f"[dim]{t('mcp.info_tip_ro')}\n"
+                f'  "mergen": {{"command": "mergen", "args": {args_list}}}\n\n'
+                f"[dim]{t('mcp.info_tip_setup')}\n"
+                f"{t('mcp.info_tip_ro')}\n"
                 f"{t('mcp.info_tip_stdio')}[/dim]",
                 title=t("mcp.info_title"),
                 border_style="cyan",

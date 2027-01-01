@@ -322,5 +322,12 @@
   "profile.short_gold": "Gold",
   "profile.short_foreign_equity": "Foreign Eq.",
   "profile.short_money_market": "Money Mkt",
-  "profile.short_equity": "Equity"
+  "profile.short_equity": "Equity",
+  "mcp.setup_title": "mergen MCP Setup",
+  "mcp.setup_ok": "Registered 'mergen' in {client} MCP config.",
+  "mcp.setup_file": "Config",
+  "mcp.setup_mode": "Mode",
+  "mcp.setup_backup": "Backup",
+  "mcp.setup_restart": "Restart or reload {client} to activate the mergen tools.",
+  "mcp.info_tip_setup": "Tip: Auto-register with 'mergen mcp --setup antigravity --allow-write' (clients: antigravity, claude, cursor, windsurf)."
 }
