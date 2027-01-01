@@ -21,6 +21,7 @@ from mergen.analysis.windows import resolve_window
 from mergen.config import WorkspacePaths
 from mergen.domain.errors import ConfigError, NotFoundError
 from mergen.domain.models import Entity
+from mergen.i18n import t
 from mergen.pipeline.analyze_service import (
     _NON_EQUITY_ISIN_PREFIXES,
     _REAL_ISIN_RE,
@@ -281,12 +282,9 @@ def run_compare_many(
 ) -> MultiFundComparisonReport:
     """Compare 2+ synced funds read-only as a matrix across their intersecting date range."""
     if not paths.db_path.exists():
-        raise ConfigError(
-            f"Veritabanı bulunamadı: {paths.db_path}. "
-            "Önce `mergen init`, `mergen sync` ve `mergen parse` çalıştırın."
-        )
+        raise ConfigError(t("common.db_not_found", path=paths.db_path))
     if len(fund_queries) < 2:
-        raise ConfigError("Çoklu kıyas için en az 2 fon kodu girin.")
+        raise ConfigError(t("compare.need_two_funds"))
 
     cfg = _load_analysis_config(paths.config_path)
     ro = open_readonly_connection(paths.db_path)
@@ -353,8 +351,14 @@ def run_compare_many(
             trimmed = own_days - win_days
             if trimmed > 30 and (trimmed / own_days) > 0.30:
                 notes.append(
-                    f"Ortak pencere ({resolved_window.start_iso}→{resolved_window.end_iso}), "
-                    f"{code} fonunun kendi aralığını ({f_min}→{eff_max}) kısalttı."
+                    t(
+                        "compare.note_trimmed",
+                        start=resolved_window.start_iso,
+                        end=resolved_window.end_iso,
+                        code=code,
+                        own_start=f_min,
+                        own_end=eff_max,
+                    )
                 )
 
         bist_ent = ent_repo.find_by_code("TP.MK.G.BILESIK")
@@ -521,6 +525,12 @@ def run_compare_many(
                 review_threshold=rev_thr,
             )
             spk_count = sum(ch.spk_matched_count for ch in chains)
+            spk_sanction_count = sum(
+                1
+                for ch in chains
+                for n in ch.nodes
+                if n.node_type == "spk_matched" and n.is_sanction
+            )
             bist_bm = next(
                 (bm for bm in metrics.benchmarks if bm.index_code == "TP.MK.G.BILESIK"),
                 None,
@@ -555,13 +565,14 @@ def run_compare_many(
                     snapshot_date=bundle.snapshot_date,
                     mgmt_fee_annual_pct=cost_ctx.mgmt_fee_annual_pct,
                     spk_count=spk_count,
+                    spk_sanction_count=spk_sanction_count,
                     zero_value_date=metrics.nav.zero_value_date,
                     divergence_count=sprof.divergence_count if sprof else 0,
                 )
             )
 
         if len(profiles_seen) > 1:
-            notes.append("Farklı fon türleri aynı tabloda karşılaştırılıyor.")
+            notes.append(t("compare.note_mixed_profiles"))
 
         return MultiFundComparisonReport(
             window=resolved_window,

@@ -271,7 +271,7 @@ def test_compare_service_and_cli_formats(tmp_path: Path) -> None:
 
     res_rich = runner.invoke(app, ["compare", "FA1", "FB2", "--workspace", str(ws_root)])
     assert res_rich.exit_code == 0
-    assert "Sepet Benzerliği" in res_rich.stdout
+    assert "Basket Similarity" in res_rich.stdout
     assert "ORTK" in res_rich.stdout
 
     res_json = runner.invoke(

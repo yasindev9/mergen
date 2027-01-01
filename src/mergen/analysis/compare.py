@@ -113,6 +113,7 @@ class MultiFundColumn:
     snapshot_date: str | None = None
     mgmt_fee_annual_pct: float | None = None
     spk_count: int = 0
+    spk_sanction_count: int = 0
     zero_value_date: str | None = None
     divergence_count: int = 0
 

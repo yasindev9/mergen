@@ -91,9 +91,9 @@ def get_market_snapshot(
 ) -> MarketSnapshot:
     """Return latest daily index/rate snapshot, optionally refreshing `tr_evds` first."""
     if not paths.db_path.exists() and not sync_first:
-        raise ConfigError(
-            f"Veritabanı bulunamadı: {paths.db_path}. Önce `init` ve `sync` çalıştırın."
-        )
+        from mergen.i18n import t
+
+        raise ConfigError(t("common.db_not_found", path=paths.db_path))
 
     synced = False
     if sync_first:

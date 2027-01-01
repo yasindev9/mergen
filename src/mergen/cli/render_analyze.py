@@ -18,7 +18,7 @@ from mergen.analysis.event_chain import (
     is_critical_chain_node,
 )
 from mergen.analysis.portfolio_diff import HoldingChange
-from mergen.i18n import t
+from mergen.i18n import get_active_language, t
 from mergen.pipeline.analyze_service import AnalyzeReport, report_to_dict
 
 _SPARK_CHARS = "▁▂▃▄▅▆▇█"
@@ -252,23 +252,76 @@ def _friendly_source(adapter_id: str) -> str:
     return _SOURCE_LABELS.get(adapter_id, adapter_id)
 
 
+_MONTH_SHORT_EN: dict[str, str] = {
+    "01": "Jan",
+    "02": "Feb",
+    "03": "Mar",
+    "04": "Apr",
+    "05": "May",
+    "06": "Jun",
+    "07": "Jul",
+    "08": "Aug",
+    "09": "Sep",
+    "10": "Oct",
+    "11": "Nov",
+    "12": "Dec",
+}
+_ALLOC_LABELS_EN: dict[str, str] = {
+    "hs": "Equity",
+    "yhs": "Foreign Equity",
+    "km": "Precious Metals (Gold)",
+    "kmkks": "Gold Lease Cert.",
+    "kmbyf": "Gold ETF",
+    "yyf": "Investment Fund",
+    "vmtl": "Term Deposit (TRY)",
+    "khtl": "Participation Acct (TRY)",
+    "khd": "Participation Acct (FX)",
+    "gsykb": "VC Fund Share",
+    "gykb": "RE Fund Share",
+    "osks": "Corporate Lease Cert.",
+    "kks": "Sovereign Lease Cert.",
+    "tpp": "Takasbank Money Market",
+    "tr": "Reverse Repo",
+    "vm": "Term Deposit",
+    "fb": "Commercial Paper",
+    "d": "Other",
+}
+_INDEX_LABELS_EN: dict[str, str] = {
+    "TP.MK.G.BILESIK": "BIST 100 Total Return",
+    "TP.MK.F.BILESIK": "BIST 100 Price",
+    "TP.MK.F.BILESIK.TUM": "BIST All-100 Price",
+    "TP.MK.G.BILESIK.TUM": "BIST All-100 Total Return",
+    "TP.ALTINPIYASA.KAP02": "BIST Gold (TRY/kg)",
+    "TP.ALTINPIYASA.KAP03": "BIST Gold (USD/oz)",
+    "TP.DK.USD.A.YTL": "TCMB USD/TRY",
+    "TP.DK.EUR.A.YTL": "TCMB EUR/TRY",
+}
+
+
+def _month_short(mm: str) -> str:
+    table = _MONTH_SHORT_TR if get_active_language() == "tr" else _MONTH_SHORT_EN
+    return table.get(mm, mm)
+
+
+def _alloc_label(code: str) -> str:
+    table = _ALLOC_LABELS if get_active_language() == "tr" else _ALLOC_LABELS_EN
+    return table.get(code, code.upper())
+
+
 def _friendly_index(index_code: str, adjustment: str) -> str:
-    if index_code in _INDEX_LABELS:
-        return _INDEX_LABELS[index_code]
-    return f"{index_code} ({'Getiri' if adjustment == 'total_return' else 'Fiyat'})"
+    is_tr = get_active_language() == "tr"
+    table = _INDEX_LABELS if is_tr else _INDEX_LABELS_EN
+    if index_code in table:
+        return table[index_code]
+    if is_tr:
+        return f"{index_code} ({'Getiri' if adjustment == 'total_return' else 'Fiyat'})"
+    return f"{index_code} ({'Total Return' if adjustment == 'total_return' else 'Price'})"
 
 
 def _window_display(label: str) -> str:
-    mapping = {
-        "all": "tüm aralık",
-        "1m": "son 1 ay",
-        "3m": "son 3 ay",
-        "6m": "son 6 ay",
-        "1y": "son 1 yıl",
-        "ytd": "yıl başından beri",
-        "custom": "özel aralık",
-    }
-    return mapping.get(label, label)
+    key = f"analyze.win_{label}"
+    val = t(key)
+    return val if val != key else label
 
 
 @dataclass(frozen=True)
@@ -460,61 +513,62 @@ def render_rich(
         )
     )
 
-    # ── Öne Çıkanlar ─────────────────────────────────────────────────────────
+    # ── Öne Çıkanlar / Highlights ────────────────────────────────────────────
     if report.highlights:
         hl_lines = [f"• {escape(bullet)}" for bullet in report.highlights]
         console.print(
             Panel.fit(
                 "\n".join(hl_lines),
-                title="Öne Çıkanlar",
+                title=t("analyze.sec_highlights"),
                 border_style="green",
             )
         )
 
-    # ── 1) Dönem Özeti, Aylık Getiri ve Piyasa Kıyası ────────────────────────
+    # ── 1) Period Summary, Monthly Returns, and Benchmark Comparison ─────────
     sum_tbl = Table(
-        title="1) Dönem Özeti (TEFAS)",
+        title=t("analyze.sec_summary_v2"),
         show_header=True,
         header_style="bold",
         box=box.SIMPLE,
         pad_edge=False,
     )
-    sum_tbl.add_column("Gösterge", style="bold", min_width=15)
-    sum_tbl.add_column("Başlangıç", justify="right", no_wrap=True)
-    sum_tbl.add_column("Bitiş", justify="right", no_wrap=True)
-    sum_tbl.add_column("Değişim", justify="right")
-    sum_tbl.add_column("Seyir", no_wrap=True)
+    sum_tbl.add_column(t("analyze.col_metric"), style="bold", min_width=15)
+    sum_tbl.add_column(t("analyze.col_start"), justify="right", no_wrap=True)
+    sum_tbl.add_column(t("analyze.col_end"), justify="right", no_wrap=True)
+    sum_tbl.add_column(t("analyze.col_change"), justify="right")
+    sum_tbl.add_column(t("analyze.col_trend"), no_wrap=True)
 
     nav = report.metrics.nav
     aum = report.metrics.aum
     inv = report.metrics.investors
     flow = report.metrics.net_flow
+    halt_lbl = t("analyze.halt_label")
     nav_chg = (
-        "[yellow]0 TL / durma[/yellow]"
+        f"[yellow]{halt_lbl}[/yellow]"
         if (nav.pct_change is None and nav.zero_value_date is not None)
         else _pct_style(nav.pct_change)
     )
     aum_chg = (
-        "[yellow]0 TL / durma[/yellow]"
+        f"[yellow]{halt_lbl}[/yellow]"
         if (aum.pct_change is None and aum.zero_value_date is not None)
         else _pct_style(aum.pct_change)
     )
     sum_tbl.add_row(
-        "Birim Pay Fiyatı",
+        t("analyze.metric_nav"),
         _fmt_num(nav.start_value, decimals=4, suffix=" TL"),
         _fmt_num(nav.end_value, decimals=4, suffix=" TL"),
         nav_chg,
         f"[cyan]{_sparkline(nav.sparkline_values)}[/cyan]",
     )
     sum_tbl.add_row(
-        "Fon Büyüklüğü",
+        t("analyze.metric_aum"),
         _fmt_money_plain(aum.start_value),
         _fmt_money_plain(aum.end_value),
         aum_chg,
         f"[cyan]{_sparkline(aum.sparkline_values)}[/cyan]",
     )
     sum_tbl.add_row(
-        "Yatırımcı Sayısı",
+        t("analyze.metric_investors"),
         _fmt_num(inv.start_value, decimals=0),
         _fmt_num(inv.end_value, decimals=0),
         _pct_style(inv.pct_change),
@@ -523,21 +577,21 @@ def render_rich(
     if flow.status == "ok":
         flow_color = "green" if (flow.total_flow_try or 0) >= 0 else "red"
         sum_tbl.add_row(
-            "Net Para Akışı",
+            t("analyze.metric_flow"),
             "-",
             "-",
             f"[{flow_color}]{_fmt_money(flow.total_flow_try)}[/{flow_color}]",
-            f"[dim]{flow.days_counted} iş günü[/dim]",
+            f"[dim]{t('analyze.workdays_fmt', days=flow.days_counted)}[/dim]",
         )
     console.print(sum_tbl)
 
     if nav.monthly_returns:
         m_parts: list[str] = []
         for mr in nav.monthly_returns:
-            m_lbl = _MONTH_SHORT_TR.get(mr.month[5:7], mr.month[5:7])
+            m_lbl = _month_short(mr.month[5:7])
             col = "green" if mr.return_pct > 0 else ("red" if mr.return_pct < 0 else "white")
             m_parts.append(f"{m_lbl} [{col}]{mr.return_pct:+.1f}%[/{col}]")
-        console.print("  [bold]Aylık getiri:[/bold] " + " · ".join(m_parts))
+        console.print(f"  [bold]{t('analyze.monthly_return')}:[/bold] " + " · ".join(m_parts))
 
     if report.metrics.latest_asset_mix:
         shown_mix = [
@@ -546,31 +600,35 @@ def render_rich(
         if shown_mix:
             mix_parts = [
                 (
-                    f"{_ALLOC_LABELS.get(k, k.upper())} %{v:.1f} "
+                    f"{_alloc_label(k)} %{v:.1f} "
                     f"[cyan]{_hbar(v, 100.0, width=7)}[/cyan]"
                 )
                 for k, v in shown_mix
             ]
-            console.print("  [bold]Varlık dağılımı:[/bold] " + "  ·  ".join(mix_parts))
+            console.print(f"  [bold]{t('analyze.asset_mix')}:[/bold] " + "  ·  ".join(mix_parts))
     cc = report.cost_context
     if cc is not None:
         cost_parts: list[str] = []
         if cc.mgmt_fee_annual_pct is not None:
-            cost_parts.append(f"Yıllık yönetim ücreti %{cc.mgmt_fee_annual_pct:.2f}")
+            cost_parts.append(t("analyze.mgmt_fee_fmt", fee=cc.mgmt_fee_annual_pct))
         if cc.stopaj is not None:
-            cost_parts.append(f"Stopaj ref. %{cc.stopaj.rate_pct:g} ({cc.stopaj.decree_ref})")
+            cost_parts.append(
+                t("analyze.stopaj_fmt", rate=cc.stopaj.rate_pct, ref=cc.stopaj.decree_ref)
+            )
         if cc.cpi_period_pct is not None and cc.real_return_pct is not None:
             r_col = "green" if cc.real_return_pct >= 0 else "red"
             f_m = cc.cpi_from_date[:7] if cc.cpi_from_date else ""
             t_m = cc.cpi_to_date[:7] if cc.cpi_to_date else ""
             cost_parts.append(
-                f"TÜFE {cc.cpi_period_pct:+.1f}% ({f_m}→{t_m}) → "
-                f"Reel [{r_col}]{cc.real_return_pct:+.2f}%[/{r_col}]"
+                f"{t('analyze.cpi_real_fmt', cpi=cc.cpi_period_pct, span=f'{f_m}→{t_m}')} "
+                f"[{r_col}]{cc.real_return_pct:+.2f}%[/{r_col}]"
             )
         if cost_parts:
-            console.print("  [bold]Maliyet & Reel:[/bold] " + "  ·  ".join(cost_parts))
+            console.print(f"  [bold]{t('analyze.cost_real')}:[/bold] " + "  ·  ".join(cost_parts))
         if cc.official_benchmark:
-            console.print(f"  [dim]Resmi ölçüt (KAP): {escape(cc.official_benchmark)}[/dim]")
+            console.print(
+                f"  [dim]{t('analyze.official_bm')}: {escape(cc.official_benchmark)}[/dim]"
+            )
         if cc.mgmt_fee_annual_pct is None and cc.cost_note and cc.cost_note.startswith("Bu as_of"):
             ref_sentence = cc.cost_note.split(". ", 1)[0]
             console.print(f"  [dim]{escape(ref_sentence)}.[/dim]")
@@ -579,55 +637,62 @@ def render_rich(
         sp_parts: list[str] = []
         if sprof.positive_day_pct is not None:
             sp_parts.append(
-                f"Pozitif gün %{sprof.positive_day_pct:.1f} "
-                f"({sprof.positive_days}/{sprof.total_return_days})"
+                t(
+                    "analyze.pos_day_fmt",
+                    pct=sprof.positive_day_pct,
+                    pos=sprof.positive_days,
+                    tot=sprof.total_return_days,
+                )
             )
         if sprof.daily_volatility_pct is not None:
-            sp_parts.append(f"Günlük oynaklık %{sprof.daily_volatility_pct:.2f}")
+            sp_parts.append(t("analyze.daily_vol_fmt", vol=sprof.daily_volatility_pct))
         if sprof.max_single_holding_code and sprof.max_single_holding_pct is not None:
             max_isin = report.top_holdings[0].isin if report.top_holdings else None
             chip = _short_ticker_chip(sprof.max_single_holding_code, max_isin)
-            sp_parts.append(f"En büyük tek kıymet {chip} %{sprof.max_single_holding_pct:.1f}")
+            sp_parts.append(
+                t("analyze.max_single_fmt", chip=chip, pct=sprof.max_single_holding_pct)
+            )
         if sp_parts:
-            console.print("  [bold]Yapısal profil:[/bold] " + "  ·  ".join(sp_parts))
+            console.print(
+                f"  [bold]{t('analyze.struct_profile')}:[/bold] " + "  ·  ".join(sp_parts)
+            )
         if sprof.divergence_count == 0:
             console.print(
-                "  [bold]Akış–yatırımcı ayrışması:[/bold] 0 gün "
-                "[dim](|akış| ≥ %2 AUM ve |MAD z| ≥ 2.5)[/dim]"
+                f"  [bold]{t('analyze.flow_div_label')}:[/bold] {t('analyze.flow_div_zero')} "
+                f"[dim]{t('analyze.flow_div_rule')}[/dim]"
             )
         else:
+            inv_unit = t("analyze.investors_unit")
             div_bits = [
                 f"{d.effective_date}: {_fmt_money(d.net_flow_try)} ({d.flow_pct_aum:+.1f}% AUM) / "
-                f"{d.investor_delta:+,d} yatırımcı"
+                f"{d.investor_delta:+,d} {inv_unit}"
                 for d in sprof.divergence_days[:3]
             ]
+            cnt_txt = t("analyze.flow_div_count", count=sprof.divergence_count)
             console.print(
-                f"  [bold]Akış–yatırımcı ayrışması:[/bold] {sprof.divergence_count} gün — "
+                f"  [bold]{t('analyze.flow_div_label')}:[/bold] {cnt_txt} — "
                 + escape(" · ".join(div_bits))
             )
-            console.print(
-                "  [dim](Valör gecikmesi olabileceği için yalnızca sayısal gözlemdir; "
-                "neden-sonuç yorumu değildir.)[/dim]"
-            )
+            console.print(f"  [dim]{t('analyze.flow_div_note')}[/dim]")
     console.print()
 
     bm_rows = [bm for bm in report.metrics.benchmarks if bm.status == "ok"]
     if bm_rows:
         bm_tbl = Table(
-            title="Piyasa / Referans Kıyası (EVDS3)",
+            title=t("analyze.bm_title"),
             show_header=True,
             header_style="bold",
             box=box.SIMPLE,
             pad_edge=False,
         )
-        bm_tbl.add_column("Referans", style="cyan", no_wrap=True)
-        bm_tbl.add_column("Getiri", justify="right", no_wrap=True)
-        bm_tbl.add_column("Fark", justify="right", no_wrap=True)
+        bm_tbl.add_column(t("analyze.bm_col_ref"), style="cyan", no_wrap=True)
+        bm_tbl.add_column(t("analyze.bm_col_return"), justify="right", no_wrap=True)
+        bm_tbl.add_column(t("analyze.bm_col_spread"), justify="right", no_wrap=True)
         if verbose:
-            bm_tbl.add_column("Aynı Gün", justify="right", no_wrap=True)
-        bm_tbl.add_column("Uyum", justify="right", no_wrap=True)
-        bm_tbl.add_column("Duyarlılık", justify="right", no_wrap=True)
-        bm_tbl.add_column("Gün", justify="right", no_wrap=True)
+            bm_tbl.add_column(t("analyze.bm_col_same"), justify="right", no_wrap=True)
+        bm_tbl.add_column(t("analyze.bm_col_align"), justify="right", no_wrap=True)
+        bm_tbl.add_column(t("analyze.bm_col_beta"), justify="right", no_wrap=True)
+        bm_tbl.add_column(t("analyze.bm_col_days"), justify="right", no_wrap=True)
         for bm in bm_rows:
             idx_label = _friendly_index(bm.index_code, bm.price_adjustment)
             sp = bm.spread_pts
@@ -648,35 +713,29 @@ def render_rich(
             )
             bm_tbl.add_row(*cells)
         console.print(bm_tbl)
-        console.print(
-            "  [dim]Uyum (1'e yaklaştıkça birlikte hareket) · Duyarlılık: referans %1 oynarken "
-            "fon ort. değişim · ertesi iş günü hizalıdır.[/dim]"
-        )
+        console.print(f"  [dim]{t('analyze.bm_note')}[/dim]")
         if not verbose:
-            console.print(
-                f"  [dim]→ Aynı gün korelasyonu ve ek seriler için: analyze {escape(code)} "
-                "--verbose[/dim]"
-            )
+            console.print(f"  [dim]→ {escape(t('analyze.bm_hint_verbose', code=code))}[/dim]")
     else:
         bm_hint = (
-            "Altın ve döviz kıyası için: market --sync"
+            t("analyze.bm_hint_gold_fx")
             if report.metrics.profile.profile_key in ("precious_metals", "foreign_equity")
             else (
-                "Bu fon türü hisse endeksiyle kıyaslanmaz (TCMB AOFM faiz referansı: market)."
+                t("analyze.bm_hint_mm")
                 if report.metrics.profile.profile_key == "money_market"
-                else "Güncel piyasa serileri için: market --sync"
+                else t("analyze.bm_hint_default")
             )
         )
         console.print(f"  [dim]→ {escape(bm_hint)}[/dim]")
     console.print()
 
-    # ── 2) Güncel Portföy (İlk 10) ve Ay Ay Değişim ──────────────────────────
+    # ── 2) Top Holdings & Monthly Turnover ───────────────────────────────────
     if report.top_holdings or report.monthly_diffs:
-        console.print("[bold]2) Portföy ve Değişimler (KAP PDR)[/bold]")
+        console.print(f"[bold]{t('analyze.sec_portfolio_v2')}[/bold]")
         if report.top_holdings:
             limit_n = len(report.top_holdings) if verbose else 10
             max_w = max((h.weight_pct for h in report.top_holdings[:limit_n]), default=1.0) or 1.0
-            h_title = f"Güncel En Büyük {min(limit_n, len(report.top_holdings))} Varlık"
+            h_title = t("analyze.top_holdings_title", n=min(limit_n, len(report.top_holdings)))
             if report.latest_pdr_date:
                 h_title += f" ({report.latest_pdr_date})"
             htbl = Table(
@@ -687,10 +746,10 @@ def render_rich(
                 box=box.SIMPLE,
                 pad_edge=False,
             )
-            htbl.add_column("Kod", style="cyan", no_wrap=True)
-            htbl.add_column("Açıklama")
-            htbl.add_column("Ağırlık", justify="right", no_wrap=True)
-            htbl.add_column("Pay", no_wrap=True)
+            htbl.add_column(t("analyze.col_code"), style="cyan", no_wrap=True)
+            htbl.add_column(t("analyze.col_desc"))
+            htbl.add_column(t("analyze.col_weight"), justify="right", no_wrap=True)
+            htbl.add_column(t("analyze.col_share"), no_wrap=True)
             for item in report.top_holdings[:limit_n]:
                 c_lbl, desc_lbl = _format_holding_label(item.ticker, item.name, item.isin)
                 htbl.add_row(
@@ -703,26 +762,25 @@ def render_rich(
             if not verbose and len(report.top_holdings) > limit_n:
                 extra_n = len(report.top_holdings) - limit_n
                 console.print(
-                    f"  [dim]→ +{extra_n} diğer varlık gizlendi. Tam liste için: "
-                    f"analyze {escape(code)} --verbose[/dim]"
+                    f"  [dim]→ {escape(t('analyze.more_holdings', n=extra_n, code=code))}[/dim]"
                 )
 
         if report.monthly_diffs:
             pdr_tbl = Table(
-                title="Ay Ay Değişim",
+                title=t("analyze.monthly_diff_title"),
                 title_justify="left",
                 show_header=True,
                 header_style="bold",
                 box=box.SIMPLE,
                 pad_edge=False,
             )
-            pdr_tbl.add_column("Dönem", no_wrap=True)
-            pdr_tbl.add_column("Değişim", justify="right", no_wrap=True)
-            pdr_tbl.add_column("İlk 5", justify="right", no_wrap=True)
+            pdr_tbl.add_column(t("analyze.col_period"), no_wrap=True)
+            pdr_tbl.add_column(t("analyze.col_turnover"), justify="right", no_wrap=True)
+            pdr_tbl.add_column(t("analyze.col_top5"), justify="right", no_wrap=True)
             if verbose:
                 pdr_tbl.add_column("HHI", justify="right", no_wrap=True)
-            pdr_tbl.add_column("Giren (+)")
-            pdr_tbl.add_column("Çıkan (-)")
+            pdr_tbl.add_column(t("analyze.col_entered"))
+            pdr_tbl.add_column(t("analyze.col_exited"))
             for st in report.monthly_diffs:
                 step_lbl = f"{st.from_date[5:7]} → {st.to_date[5:7]}"
                 row_cells = [
@@ -747,22 +805,22 @@ def render_rich(
             if movers:
                 max_abs = max((abs(c.delta_pts) for c in movers), default=1.0) or 1.0
                 mv_tbl = Table(
-                    title=f"En Büyük Ağırlık Değişimleri ({ov.from_date} → {ov.to_date})",
+                    title=t("analyze.movers_title", start=ov.from_date, end=ov.to_date),
                     title_justify="left",
                     show_header=True,
                     header_style="bold",
                     box=box.SIMPLE,
                     pad_edge=False,
                 )
-                mv_tbl.add_column("Varlık", style="cyan", no_wrap=True)
-                mv_tbl.add_column("Durum", no_wrap=True)
-                mv_tbl.add_column("Önceki → Yeni", justify="right", no_wrap=True)
-                mv_tbl.add_column("Fark", no_wrap=True)
+                mv_tbl.add_column(t("analyze.col_asset"), style="cyan", no_wrap=True)
+                mv_tbl.add_column(t("analyze.col_status"), no_wrap=True)
+                mv_tbl.add_column(t("analyze.col_prev_curr"), justify="right", no_wrap=True)
+                mv_tbl.add_column(t("analyze.col_delta"), no_wrap=True)
                 status_map = {
-                    "entered": "[green]GİRDİ[/green]",
-                    "exited": "[red]ÇIKTI[/red]",
-                    "increased": "[cyan]ARTTI[/cyan]",
-                    "decreased": "[yellow]AZALDI[/yellow]",
+                    "entered": f"[green]{t('analyze.st_entered')}[/green]",
+                    "exited": f"[red]{t('analyze.st_exited')}[/red]",
+                    "increased": f"[cyan]{t('analyze.st_increased')}[/cyan]",
+                    "decreased": f"[yellow]{t('analyze.st_decreased')}[/yellow]",
                 }
                 for c in movers:
                     c_lbl = _short_ticker_chip(c.ticker, c.isin)
@@ -779,10 +837,10 @@ def render_rich(
                 console.print(mv_tbl)
         console.print()
 
-    # ── 3) Önemli Gelişmeler (Flat Priority List — Routine Hidden by Default) ─
+    # ── 3) Key Events (Flat Priority List — Routine Hidden by Default) ───────
     shown_refs: set[str] = set()
     ev_items, hidden_spk, hidden_oda = _collect_display_events(report, max_chains=max_chains)
-    console.print("[bold]3) Önemli Gelişmeler (SPK · KAP)[/bold]")
+    console.print(f"[bold]{t('analyze.sec_events')}[/bold]")
     if ev_items:
         shown_limit = len(ev_items) if verbose else 12
         for ev in ev_items[:shown_limit]:
@@ -812,12 +870,10 @@ def render_rich(
                 snip_cap = 260 if verbose else 185
                 console.print(f"    [dim]{escape(_clip_label(ev.snippet, snip_cap))}[/dim]")
         if not verbose and len(ev_items) > shown_limit:
-            console.print(
-                f"  [dim]→ +{len(ev_items) - shown_limit} önemli kayıt daha var. "
-                f"Tümü için: analyze {escape(code)} --verbose[/dim]"
-            )
+            msg = t("analyze.more_critical", n=len(ev_items) - shown_limit, code=code)
+            console.print(f"  [dim]→ {escape(msg)}[/dim]")
     else:
-        console.print("  [dim]Bu dönemde dikkat çeken yaptırım/tedbir veya kritik karar yok.[/dim]")
+        console.print(f"  [dim]{t('analyze.no_critical_events')}[/dim]")
 
     if verbose:
         # In verbose mode, list routine SPK & KAP items concisely too.
@@ -842,34 +898,33 @@ def render_rich(
                     f"{_clip_label(_clean_event_title(node.title, node.snippet), 76)}{ref_s}"
                 )
         if routine_lines:
-            console.print("  [dim]— Rutin PYŞ / Şirket Kayıtları —[/dim]")
+            console.print(f"  [dim]{t('analyze.routine_header')}[/dim]")
             for rline in routine_lines[:30]:
                 console.print(f"[dim]{escape(rline)}[/dim]")
             if len(routine_lines) > 30:
-                console.print(
-                    f"  [dim]→ +{len(routine_lines) - 30} rutin kayıt daha. "
-                    f"Tam rapor için: analyze {escape(code)} --format markdown --out rapor.md[/dim]"
-                )
+                msg = t("analyze.more_routine", n=len(routine_lines) - 30, code=code)
+                console.print(f"  [dim]→ {escape(msg)}[/dim]")
     elif hidden_spk > 0 or hidden_oda > 0:
         parts = []
         if hidden_spk > 0:
-            parts.append(f"+{hidden_spk} rutin PYŞ/şirket SPK kaydı")
+            parts.append(t("analyze.hidden_spk_fmt", n=hidden_spk))
         if hidden_oda > 0:
-            parts.append(f"+{hidden_oda} rutin şirket bildirimi")
+            parts.append(t("analyze.hidden_oda_fmt", n=hidden_oda))
+        sep = " ve " if t("analyze.col_pub") == "Yayın" else " and "
         console.print(
-            f"  [dim]→ {' ve '.join(parts)} gizlendi. "
-            f"Görmek için: analyze {escape(code)} --verbose[/dim]"
+            f"  [dim]→ {escape(sep.join(parts))} {t('analyze.hidden_suffix')} "
+            f"(--verbose)[/dim]"
         )
     console.print()
 
-    # ── 4) Dikkat Çeken Günler (Human Turkish Only — Zero ML/Method Jargon) ──
+    # ── 4) Notable Trading Days ──────────────────────────────────────────────
     has_signals = (
         report.stats is not None
         or report.graph is not None
         or report.ml_anomaly is not None
     )
     if has_signals:
-        console.print("[bold]4) Dikkat Çeken Günler[/bold]")
+        console.print(f"[bold]{t('analyze.sec_unusual')}[/bold]")
         med_flow: float | None = None
         if report.stats is not None:
             for a in report.stats.daily_anomalies:
@@ -893,7 +948,7 @@ def render_rich(
                         line += f"  [{' + '.join(flags)}]"
                     console.print(escape(line))
             else:
-                console.print("  [dim]Belirgin şekilde olağan dışı işlem günü bulunmadı.[/dim]")
+                console.print(f"  [dim]{t('analyze.no_unusual_days')}[/dim]")
         elif report.ml_anomaly is not None and report.ml_anomaly.reason:
             console.print(f"  [dim]{escape(report.ml_anomaly.reason)}[/dim]")
 
@@ -902,7 +957,9 @@ def render_rich(
             ok_wins = [w for w in report.stats.event_windows if w.status == "ok"][:4]
             if ok_wins:
                 days = report.stats.window_days_used
-                console.print(f"\n  [bold]Önemli Karar Öncesi → Sonrası (±{days} iş günü):[/bold]")
+                console.print(
+                    f"\n  [bold]{t('analyze.event_window_title', days=days)}[/bold]"
+                )
                 for w in ok_wins:
                     tag = _window_holding_tag(report, w.entity_code, w.event_date)
                     tag_txt = f" ({tag})" if tag else ""
@@ -927,13 +984,17 @@ def render_rich(
                         f"  • [cyan]{ev_code}[/cyan] {w.event_date}{escape(tag_txt)}: "
                         f"fon {pre_p} → {post_p}{escape(flow_s)}"
                     )
-                console.print("  [dim](Yalnızca takvim özeti; neden-sonuç yorumu değildir.)[/dim]")
+                console.print(f"  [dim]{t('analyze.calendar_note')}[/dim]")
 
         if verbose and report.graph is not None:
             gr = report.graph
+            meta_txt = t(
+                "analyze.graph_meta",
+                edges=gr.edge_count,
+                pairs=len(gr.co_occurrences),
+            )
             console.print(
-                f"\n  [bold]Ortak Kayıt Ağı[/bold] "
-                f"[dim]({gr.edge_count} güncel bağ · {len(gr.co_occurrences)} çift)[/dim]"
+                f"\n  [bold]{t('analyze.graph_title')}[/bold] [dim]{meta_txt}[/dim]"
             )
             for pair in gr.co_occurrences[:5]:
                 smp = pair.samples[0] if pair.samples else None
@@ -948,24 +1009,23 @@ def render_rich(
                 )
         elif not verbose:
             console.print(
-                f"  [dim]→ Teknik tespit yöntemleri ve ortak kayıt ağı için: "
-                f"analyze {escape(code)} --verbose[/dim]"
+                f"  [dim]→ {escape(t('analyze.hint_signals_verbose', code=code))}[/dim]"
             )
         console.print()
 
-    # ── 5) Kaynaklar (Kept clickable with full URLs!) ────────────────────────
+    # ── 5) Sources (Kept clickable with full URLs!) ──────────────────────────
     if shown_refs:
         src_tbl = Table(
-            title="5) Kaynaklar",
+            title=t("analyze.sec_sources_v2"),
             title_justify="left",
             show_header=True,
             header_style="bold",
             box=box.SIMPLE,
             pad_edge=False,
         )
-        src_tbl.add_column("Ref", style="dim", no_wrap=True)
-        src_tbl.add_column("Yayın", no_wrap=True)
-        src_tbl.add_column("URL", overflow="fold")
+        src_tbl.add_column(t("analyze.col_ref"), style="dim", no_wrap=True)
+        src_tbl.add_column(t("analyze.col_pub"), no_wrap=True)
+        src_tbl.add_column(t("analyze.col_url"), overflow="fold")
         ordered_refs = sorted(
             shown_refs,
             key=lambda r: (0 if r.startswith("SPK-") else 1, r),
@@ -976,10 +1036,8 @@ def render_rich(
             src_tbl.add_row(ref, src.published_at, src.source_url)
         console.print(src_tbl)
         if not verbose and len(ordered_refs) > cap:
-            console.print(
-                f"  [dim]→ Toplam {len(ordered_refs)} kaynağın tamamı için: "
-                f"analyze {escape(code)} --format markdown --out rapor.md[/dim]"
-            )
+            msg = t("analyze.more_sources", n=len(ordered_refs), code=code)
+            console.print(f"  [dim]→ {escape(msg)}[/dim]")
 
     saved_note = (
         f" · {t('analyze.saved_note', count=report.metrics_saved)}"
@@ -999,10 +1057,10 @@ def render_markdown(
     lines: list[str] = [
         f"# mergen · {report.fund_code} ({report.fund_name})",
         "",
-        f"- **Dönem:** `{report.window.start_iso}` → `{report.window.end_iso}` "
+        f"- **{t('analyze.period')}:** `{report.window.start_iso}` → `{report.window.end_iso}` "
         f"({_window_display(report.window.label)})",
-        f"- **Veri kesiti:** `{report.window.as_of_iso}`",
-        f"- **Profil:** {report.metrics.profile.label_tr}",
+        f"- **{t('analyze.cutoff')}:** `{report.window.as_of_iso}`",
+        f"- **{t('analyze.profile')}:** {report.metrics.profile.label_tr}",
         f"- **ISIN:** `{report.fund_isin or '-'}`",
     ]
     if report.warnings:
@@ -1011,7 +1069,7 @@ def render_markdown(
             lines.append(f"> - {w}")
 
     if report.highlights:
-        lines.extend(["", "## Öne Çıkanlar", ""])
+        lines.extend(["", f"## {t('analyze.sec_highlights')}", ""])
         for bullet in report.highlights:
             lines.append(f"- {bullet}")
 
@@ -1021,53 +1079,58 @@ def render_markdown(
         report.metrics.investors,
         report.metrics.net_flow,
     )
+    halt_lbl = t("analyze.halt_label")
     nav_md_chg = (
-        "0 TL / durma"
+        halt_lbl
         if (nav.pct_change is None and nav.zero_value_date is not None)
         else f"{_fmt_num(nav.pct_change)}%"
     )
     aum_md_chg = (
-        "0 TL / durma"
+        halt_lbl
         if (aum.pct_change is None and aum.zero_value_date is not None)
         else f"{_fmt_num(aum.pct_change)}%"
     )
     lines.extend(
         [
             "",
-            "## 1. Dönem Özeti (TEFAS)",
+            f"## {t('analyze.sec_summary_v2')}",
             "",
-            "| Gösterge | Başlangıç | Bitiş | Değişim |",
+            f"| {t('analyze.col_metric')} | {t('analyze.col_start')} | "
+            f"{t('analyze.col_end')} | {t('analyze.col_change')} |",
             "| :--- | ---: | ---: | ---: |",
-            f"| Birim Pay Fiyatı | {_fmt_num(nav.start_value, decimals=4)} TL | "
+            f"| {t('analyze.metric_nav')} | {_fmt_num(nav.start_value, decimals=4)} TL | "
             f"{_fmt_num(nav.end_value, decimals=4)} TL | {nav_md_chg} |",
-            f"| Fon Büyüklüğü | {_fmt_money_plain(aum.start_value)} | "
+            f"| {t('analyze.metric_aum')} | {_fmt_money_plain(aum.start_value)} | "
             f"{_fmt_money_plain(aum.end_value)} | {aum_md_chg} |",
-            f"| Yatırımcı Sayısı | {_fmt_num(inv.start_value, decimals=0)} | "
+            f"| {t('analyze.metric_investors')} | {_fmt_num(inv.start_value, decimals=0)} | "
             f"{_fmt_num(inv.end_value, decimals=0)} | {_fmt_num(inv.pct_change)}% |",
-            f"| Tahmini Net Para Akışı | - | - | {_fmt_money(flow.total_flow_try)} |",
+            f"| {t('analyze.metric_flow_est')} | - | - | {_fmt_money(flow.total_flow_try)} |",
         ]
     )
     if nav.monthly_returns:
         m_txt = " · ".join(
-            f"{_MONTH_SHORT_TR.get(mr.month[5:7], mr.month[5:7])} `{mr.return_pct:+.1f}%`"
+            f"{_month_short(mr.month[5:7])} `{mr.return_pct:+.1f}%`"
             for mr in nav.monthly_returns
         )
-        lines.extend(["", f"**Aylık getiri:** {m_txt}"])
+        lines.extend(["", f"**{t('analyze.monthly_return')}:** {m_txt}"])
     cc = report.cost_context
     if cc is not None:
         md_cost: list[str] = []
         if cc.mgmt_fee_annual_pct is not None:
-            md_cost.append(f"Yıllık yönetim ücreti `%{cc.mgmt_fee_annual_pct:.2f}`")
+            md_cost.append(t("analyze.mgmt_fee_fmt", fee=cc.mgmt_fee_annual_pct))
         if cc.stopaj is not None:
-            md_cost.append(f"Stopaj ref. `%{cc.stopaj.rate_pct:g}` ({cc.stopaj.decree_ref})")
+            md_cost.append(
+                t("analyze.stopaj_fmt", rate=cc.stopaj.rate_pct, ref=cc.stopaj.decree_ref)
+            )
         if cc.cpi_period_pct is not None and cc.real_return_pct is not None:
             md_cost.append(
-                f"TÜFE `{cc.cpi_period_pct:+.1f}%` → Reel getiri `{cc.real_return_pct:+.2f}%`"
+                f"{t('analyze.cpi_real_fmt', cpi=cc.cpi_period_pct, span='')} "
+                f"`{cc.real_return_pct:+.2f}%`".replace(" ()", "")
             )
         if md_cost:
-            lines.extend(["", "**Maliyet & Reel:** " + " · ".join(md_cost)])
+            lines.extend(["", f"**{t('analyze.cost_real')}:** " + " · ".join(md_cost)])
         if cc.official_benchmark:
-            lines.append(f"*(Resmi ölçüt KAP: {cc.official_benchmark})*")
+            lines.append(f"*({t('analyze.official_bm')}: {cc.official_benchmark})*")
         if cc.mgmt_fee_annual_pct is None and cc.cost_note and cc.cost_note.startswith("Bu as_of"):
             lines.append(f"*({cc.cost_note.split('. ', 1)[0]}.)*")
     sprof = report.metrics.structural_profile
@@ -1075,27 +1138,37 @@ def render_markdown(
         md_sp: list[str] = []
         if sprof.positive_day_pct is not None:
             md_sp.append(
-                f"Pozitif gün `%{sprof.positive_day_pct:.1f}` "
-                f"({sprof.positive_days}/{sprof.total_return_days})"
+                t(
+                    "analyze.pos_day_fmt",
+                    pct=sprof.positive_day_pct,
+                    pos=sprof.positive_days,
+                    tot=sprof.total_return_days,
+                )
             )
         if sprof.daily_volatility_pct is not None:
-            md_sp.append(f"Günlük oynaklık `%{sprof.daily_volatility_pct:.2f}`")
+            md_sp.append(t("analyze.daily_vol_fmt", vol=sprof.daily_volatility_pct))
         if sprof.max_single_holding_code and sprof.max_single_holding_pct is not None:
             max_isin = report.top_holdings[0].isin if report.top_holdings else None
             chip = _short_ticker_chip(sprof.max_single_holding_code, max_isin)
-            md_sp.append(f"En büyük tek kıymet `{chip}` `%{sprof.max_single_holding_pct:.1f}`")
+            md_sp.append(
+                t("analyze.max_single_fmt", chip=chip, pct=sprof.max_single_holding_pct)
+            )
         if md_sp:
-            lines.extend(["", "**Yapısal profil:** " + " · ".join(md_sp)])
+            lines.extend(["", f"**{t('analyze.struct_profile')}:** " + " · ".join(md_sp)])
         if sprof.divergence_count == 0:
-            lines.append("**Akış–yatırımcı ayrışması:** `0 gün`")
+            lines.append(
+                f"**{t('analyze.flow_div_label')}:** `{t('analyze.flow_div_zero')}`"
+            )
         else:
+            inv_unit = t("analyze.investors_unit")
             div_bits = [
                 f"`{d.effective_date}`: {_fmt_money(d.net_flow_try)} "
-                f"({d.flow_pct_aum:+.1f}% AUM) / `{d.investor_delta:+,d}` yatırımcı"
+                f"({d.flow_pct_aum:+.1f}% AUM) / `{d.investor_delta:+,d}` {inv_unit}"
                 for d in sprof.divergence_days[:3]
             ]
+            cnt_txt = t("analyze.flow_div_count", count=sprof.divergence_count)
             lines.append(
-                f"**Akış–yatırımcı ayrışması:** `{sprof.divergence_count} gün` — "
+                f"**{t('analyze.flow_div_label')}:** `{cnt_txt}` — "
                 + " · ".join(div_bits)
             )
 
@@ -1104,9 +1177,11 @@ def render_markdown(
         lines.extend(
             [
                 "",
-                "### Piyasa / Referans Kıyası (EVDS3)",
+                f"### {t('analyze.bm_title')}",
                 "",
-                "| Referans | Getiri | Fark | Uyum | Duyarlılık | Gün |",
+                f"| {t('analyze.bm_col_ref')} | {t('analyze.bm_col_return')} | "
+                f"{t('analyze.bm_col_spread')} | {t('analyze.bm_col_align')} | "
+                f"{t('analyze.bm_col_beta')} | {t('analyze.bm_col_days')} |",
                 "| :--- | ---: | ---: | ---: | ---: | ---: |",
             ]
         )
@@ -1119,16 +1194,19 @@ def render_markdown(
             )
 
     if report.top_holdings:
+        limit_n = len(report.top_holdings) if verbose else 10
+        h_hdr = t("analyze.top_holdings_title", n=min(limit_n, len(report.top_holdings)))
         lines.extend(
             [
                 "",
-                f"## 2. Güncel Portföy ({report.latest_pdr_date or '-'})",
+                f"## 2. {h_hdr} ({report.latest_pdr_date or '-'})",
                 "",
-                "| Kod | Açıklama | Ağırlık |",
+                f"| {t('analyze.col_code')} | {t('analyze.col_desc')} | "
+                f"{t('analyze.col_weight')} |",
                 "| :--- | :--- | ---: |",
             ]
         )
-        for item in report.top_holdings[: (len(report.top_holdings) if verbose else 10)]:
+        for item in report.top_holdings[:limit_n]:
             c_lbl, desc_lbl = _format_holding_label(item.ticker, item.name, item.isin)
             lines.append(f"| `{c_lbl}` | {desc_lbl} | %{item.weight_pct:.2f} |")
 
@@ -1136,9 +1214,11 @@ def render_markdown(
         lines.extend(
             [
                 "",
-                "### Ay Ay Portföy Değişimi",
+                f"### {t('analyze.monthly_diff_title')}",
                 "",
-                "| Dönem | Değişim | İlk 5 | Giren | Çıkan |",
+                f"| {t('analyze.col_period')} | {t('analyze.col_turnover')} | "
+                f"{t('analyze.col_top5')} | {t('analyze.col_entered')} | "
+                f"{t('analyze.col_exited')} |",
                 "| :--- | ---: | ---: | :--- | :--- |",
             ]
         )
@@ -1155,7 +1235,7 @@ def render_markdown(
             )
 
     ev_items, hidden_spk, hidden_oda = _collect_display_events(report, max_chains=max_chains)
-    lines.extend(["", "## 3. Önemli Gelişmeler (SPK · KAP)", ""])
+    lines.extend(["", f"## {t('analyze.sec_events')}", ""])
     shown_refs: set[str] = set()
     if ev_items:
         for ev in ev_items:
@@ -1165,18 +1245,17 @@ def render_markdown(
             ref = f" `[{', '.join(ev.ref_ids)}]`" if ev.ref_ids else ""
             lines.append(f"- `{ev.date}` **[{ev.badge}] {ev.ticker}** · {ev.title}{ref}")
             if ev.context:
-                lines.append(f"  - *Bağlam:* {ev.context}")
+                lines.append(f"  - *{t('analyze.md_context')}:* {ev.context}")
             if ev.snippet:
-                lines.append(f"  - *Özet:* {ev.snippet}")
+                lines.append(f"  - *{t('analyze.md_summary')}:* {ev.snippet}")
     else:
-        lines.append("- Bu dönemde dikkat çeken kritik karar yok.")
+        lines.append(f"- {t('analyze.no_critical_events')}")
     if hidden_spk or hidden_oda:
         lines.append(
-            f"\n*(+{hidden_spk} rutin PYŞ/şirket SPK kaydı ve +{hidden_oda} rutin bildirim "
-            f"özetlendi; `--verbose` ile tümünü görebilirsiniz.)*"
+            f"\n*({t('analyze.md_routine_note', spk=hidden_spk, oda=hidden_oda)})*"
         )
 
-    lines.extend(["", "## 4. Dikkat Çeken Günler", ""])
+    lines.extend(["", f"## {t('analyze.sec_unusual')}", ""])
     med_flow: float | None = None
     if report.stats is not None:
         for a in report.stats.daily_anomalies:
@@ -1191,7 +1270,7 @@ def render_markdown(
             anom = _human_anomaly_line(pt.effective_date, pt.drivers, med_flow)
             lines.append("-" + anom.removeprefix("  •"))
 
-    lines.extend(["", "## 5. Kaynaklar", ""])
+    lines.extend(["", f"## {t('analyze.sec_sources_v2')}", ""])
     ordered_refs = sorted(shown_refs, key=lambda r: (0 if r.startswith("SPK-") else 1, r))
     for ref in ordered_refs:
         src = report.sources[ref]

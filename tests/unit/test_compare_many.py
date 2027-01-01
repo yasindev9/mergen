@@ -210,8 +210,8 @@ def test_run_compare_many_intersection_and_validation(tmp_path: Path) -> None:
     assert len(report.funds) == 3
     assert report.window.start_iso == (date(2026, 9, 1) - timedelta(days=59)).isoformat()
     assert report.window.end_iso == "2026-09-01"
-    assert any("AAA" in n and "kısalttı" in n for n in report.notes)
-    assert any("Farklı fon türleri" in n for n in report.notes)
+    assert any("AAA" in n and "trimmed" in n for n in report.notes)
+    assert any("Different fund profiles" in n for n in report.notes)
     by_code = {f.fund_code: f for f in report.funds}
     assert by_code["AAA"].mgmt_fee_annual_pct == pytest.approx(1.95)
     assert by_code["AAA"].max_single_holding_code == "XYZ"
@@ -242,17 +242,17 @@ def test_cli_compare_pairwise_backward_compat_and_multi_matrix(tmp_path: Path) -
         app, ["compare", "AAA", "BBB", "CCC", "--format", "markdown", "--workspace", str(ws)]
     )
     assert res_md.exit_code == 0, res_md.output
-    assert "Çoklu Fon Kıyas Matrisi" in res_md.output
-    assert "| Gösterge | AAA | BBB | CCC |" in res_md.output
-    assert "Nominal Getiri" in res_md.output
-    assert "Tek Kıymet Max" in res_md.output
+    assert "Multi-Fund Comparison Matrix" in res_md.output
+    assert "| Metric | AAA | BBB | CCC |" in res_md.output
+    assert "Nominal Return" in res_md.output
+    assert "Max Single" in res_md.output
 
     res_rich = runner.invoke(
         app, ["compare", "AAA", "BBB", "CCC", "--workspace", str(ws)]
     )
     assert res_rich.exit_code == 0, res_rich.output
     assert "AAA · BBB · CCC" in res_rich.output
-    assert "SPK Kayıt" in res_rich.output
+    assert "SPK Bulletin" in res_rich.output
 
 
 def test_mcp_registers_compare_many_alongside_compare_funds(tmp_path: Path) -> None:

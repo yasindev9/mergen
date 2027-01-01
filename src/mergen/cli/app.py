@@ -479,11 +479,7 @@ def market_command(
     """Son iş gününe ait BIST endeksleri ve TCMB AOFM günlük değişimini gösterir."""
     try:
         paths = _activate_workspace_language(workspace)
-        spin_msg = (
-            "Piyasa ve altın/döviz serileri güncelleniyor..."
-            if sync_first
-            else "Piyasa özeti hazırlanıyor..."
-        )
+        spin_msg = t("market.spinner_sync") if sync_first else t("market.spinner")
         with console.status(f"[cyan]{spin_msg}[/cyan]"):
             from mergen.pipeline.market_service import get_market_snapshot
 
@@ -535,18 +531,20 @@ def market_command(
     macro_parts: list[str] = []
     if snap.ppk is not None:
         if snap.ppk.latest_decision_date:
-            macro_parts.append(f"PPK Faiz Kararı: {snap.ppk.latest_decision_date}")
+            macro_parts.append(f"{t('market.ppk_decision')}: {snap.ppk.latest_decision_date}")
         if snap.ppk.latest_summary_date:
-            macro_parts.append(f"PPK Özeti: {snap.ppk.latest_summary_date}")
+            macro_parts.append(f"{t('market.ppk_summary')}: {snap.ppk.latest_summary_date}")
     if snap.latest_aofm_pct is not None:
         d_txt = f" ({snap.latest_aofm_date})" if snap.latest_aofm_date else ""
-        macro_parts.append(f"AOFM: %{snap.latest_aofm_pct:.2f}{d_txt}")
+        macro_parts.append(f"{t('market.aofm_label')}: %{snap.latest_aofm_pct:.2f}{d_txt}")
     if snap.latest_cpi_mom_pct is not None:
         c_month = snap.latest_cpi_date[:7] if snap.latest_cpi_date else ""
         c_txt = f" ({c_month})" if c_month else ""
-        macro_parts.append(f"TÜFE aylık: {snap.latest_cpi_mom_pct:+.2f}%{c_txt}")
+        macro_parts.append(
+            f"{t('market.cpi_mom_label')}: {snap.latest_cpi_mom_pct:+.2f}%{c_txt}"
+        )
     if macro_parts:
-        console.print("[dim]Makro özet: " + " · ".join(macro_parts) + "[/dim]")
+        console.print(f"[dim]{t('market.macro_summary')}: " + " · ".join(macro_parts) + "[/dim]")
 
 
 @app.command("funds")
@@ -1186,14 +1184,12 @@ def compare_command(
 
     if len(fund_list) < 2:
         err_prefix = t("common.error_prefix", code="config_error")
-        console.print(
-            f"[red]{err_prefix}[/red] En az 2 fon kodu girin (ör. compare F1 F2 [F3 ...])."
-        )
+        console.print(f"[red]{err_prefix}[/red] {t('compare.min_two_cli')}")
         raise typer.Exit(code=1)
 
     if len(fund_list) >= 3:
         try:
-            with console.status("[cyan]Çoklu fon matrisi hazırlanıyor...[/cyan]"):
+            with console.status(f"[cyan]{t('compare.spinner_multi')}[/cyan]"):
                 from mergen.cli.render_compare import (
                     render_multi_compare_json,
                     render_multi_compare_markdown,
@@ -1242,7 +1238,7 @@ def compare_command(
 
     fund_left, fund_right = fund_list[0], fund_list[1]
     try:
-        with console.status("[cyan]Fonlar karşılaştırılıyor...[/cyan]"):
+        with console.status(f"[cyan]{t('compare.spinner')}[/cyan]"):
             from mergen.cli.render_compare import (
                 render_compare_json,
                 render_compare_markdown,
@@ -1410,17 +1406,13 @@ def mcp_command(
         exe_path = escape(str(Path(sys.argv[0]).resolve()))
         console.print(
             Panel.fit(
-                "[bold cyan]mergen mcp[/bold cyan] insanlar için değil, "
-                "yapay zekâ istemcileri (Antigravity, Claude Desktop, Cursor vb.) "
-                "için arka plan veri kablosudur.\n"
-                "Doğrudan terminalde çalıştırıldığında makine mesajı (JSON-RPC) beklediği "
-                "için sessiz kalır.\n\n"
-                "[bold]İstemci ayarına eklenecek örnek (mcp_config.json):[/bold]\n"
+                f"{t('mcp.info_line1')}\n"
+                f"{t('mcp.info_line2')}\n\n"
+                f"[bold]{t('mcp.info_cfg_header')}[/bold]\n"
                 f'  "mergen": {{"command": "{exe_path}", "args": {args_list}}}\n\n'
-                "[dim]→ Salt okunur varsayılan önerilir; sohbetten sync/parse için "
-                "'--allow-write' ekleyin.\n"
-                "→ Gerçek stdio akışını zorlamak için: mergen mcp --force-stdio[/dim]",
-                title="MCP Bilgi",
+                f"[dim]{t('mcp.info_tip_ro')}\n"
+                f"{t('mcp.info_tip_stdio')}[/dim]",
+                title=t("mcp.info_title"),
                 border_style="cyan",
             )
         )
@@ -1457,7 +1449,7 @@ def demo_command(
     try:
         base_paths = _activate_workspace_language(workspace)
         target = out if out is not None else (base_paths.root / "demo")
-        with console.status("[cyan]Sentetik demo çalışma alanı kuruluyor...[/cyan]"):
+        with console.status(f"[cyan]{t('demo.spinner')}[/cyan]"):
             from mergen.pipeline.demo_service import build_demo_workspace
 
             summary = build_demo_workspace(target, force=force)
@@ -1466,13 +1458,23 @@ def demo_command(
         raise typer.Exit(code=1) from exc
 
     demo_path = escape(str(summary.workspace_dir))
+    funds_val = t(
+        "demo.funds_fmt",
+        funds=", ".join(summary.funds),
+        days=summary.trading_days,
+        snaps=summary.snapshots,
+    )
+    recs_val = t(
+        "demo.records_fmt",
+        obs=summary.observations_created,
+        evs=summary.events_created,
+    )
     console.print(
         Panel.fit(
             f"[bold green]{t('demo.done')}[/bold green]\n\n"
-            f"Klasör : {demo_path}\n"
-            f"Fonlar : {', '.join(summary.funds)} ({summary.trading_days} iş günü, "
-            f"{summary.snapshots} PDR)\n"
-            f"Kayıt  : {summary.observations_created} gözlem, {summary.events_created} olay\n\n"
+            f"{t('demo.label_dir'):8s}: {demo_path}\n"
+            f"{t('demo.label_funds'):8s}: {funds_val}\n"
+            f"{t('demo.label_records'):8s}: {recs_val}\n\n"
             f"[cyan]{t('demo.try_next')}[/cyan]\n"
             f"  mergen analyze DEMO1 --workspace \"{demo_path}\"\n"
             f"  mergen compare DEMO1 DEMO2 --workspace \"{demo_path}\"\n"

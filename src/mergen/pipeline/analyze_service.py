@@ -285,7 +285,9 @@ def _resolve_target_fund(ent_repo: EntityRepository, conn: Any, query: str) -> E
     ).fetchone()
     if row:
         return Entity(**dict(row))
-    raise NotFoundError(f"Fon bulunamadı: {query!r}.")
+    from mergen.i18n import t
+
+    raise NotFoundError(t("common.fund_not_found", query=query))
 
 
 def _persist_derived_metrics(
@@ -640,10 +642,9 @@ def run_analyze(
 ) -> AnalyzeReport:
     """Gather data read-only, compute pure analytics + event chains, optionally save metrics."""
     if not paths.db_path.exists():
-        raise ConfigError(
-            f"Veritabanı bulunamadı: {paths.db_path}. "
-            "Önce `mergen init`, `mergen sync` ve `mergen parse` çalıştırın."
-        )
+        from mergen.i18n import t
+
+        raise ConfigError(t("common.db_not_found", path=paths.db_path))
 
     cfg = _load_analysis_config(paths.config_path)
     ro = open_readonly_connection(paths.db_path)

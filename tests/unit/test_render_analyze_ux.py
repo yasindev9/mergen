@@ -183,7 +183,7 @@ def test_render_rich_hides_ml_jargon_and_keeps_sources_and_info_points() -> None
     assert "MAD" not in out
     assert "analyze AAA --verbose" in out
     assert "olağan dışı para çıkışı" in out
-    assert "Güncel En Büyük 1 Varlık" in out
+    assert "Top 1 Current Holdings" in out
 
 
 def test_mcp_command_shows_friendly_guide_when_tty() -> None:
@@ -196,5 +196,5 @@ def test_mcp_command_shows_friendly_guide_when_tty() -> None:
     ):
         cli_mod.mcp_command(allow_write=False, force_stdio=False, workspace=None)
     out = buf.getvalue()
-    assert "MCP Bilgi" in out
+    assert "MCP Info" in out
     assert "mcp_config.json" in out
