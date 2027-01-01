@@ -2,8 +2,30 @@
 name = "mergen"
 version = "0.1.0"
 description = "Local-first, evidence-backed financial disclosure and fund research engine."
+readme = "README.md"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE"]
 authors = [{ name = "Yasin Durak" }]
 requires-python = ">=3.12"
+keywords = [
+    "finance",
+    "investment-funds",
+    "tefas",
+    "kap",
+    "spk",
+    "evds",
+    "mcp",
+    "sqlite",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Financial and Insurance Industry",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Office/Business :: Financial :: Investment",
+]
 dependencies = [
     "pydantic>=2.7",
     "pyyaml>=6.0",
@@ -45,6 +67,7 @@ dev = [
 [project.urls]
 Homepage = "https://github.com/yasindev9/mergen"
 Repository = "https://github.com/yasindev9/mergen"
+Issues = "https://github.com/yasindev9/mergen/issues"
 
 [project.scripts]
 mergen = "mergen.cli.app:app"

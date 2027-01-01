@@ -29,10 +29,6 @@ experiments/raw/
 .env.*
 !.env.example
 
-# Temporarily ignored until final release docs
-/README.md
-/mergen_oneri.md
-
 # IDE / OS
 .vscode/
 .idea/
