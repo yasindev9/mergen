@@ -343,17 +343,17 @@ def render_multi_compare_json(report: MultiFundComparisonReport) -> str:
 def _short_profile_label(label: str) -> str:
     low = label.lower()
     if "katılım" in low and "hisse" in low:
-        return "Katılım H."
+        return t("profile.short_participation_equity")
     if "katılım" in low and ("maden" in low or "altın" in low):
-        return "Kat. Altın"
+        return t("profile.short_participation_gold")
     if "maden" in low or "altın" in low:
-        return "Altın"
+        return t("profile.short_gold")
     if "yabancı" in low:
-        return "Yabancı H."
+        return t("profile.short_foreign_equity")
     if "para piyasası" in low:
-        return "Para Piy."
+        return t("profile.short_money_market")
     if "hisse" in low:
-        return "Hisse"
+        return t("profile.short_equity")
     return _clip_label(label, 14)
 
 

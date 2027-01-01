@@ -3,12 +3,12 @@
 $ErrorActionPreference = "Stop"
 
 if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
-    Write-Error "uv bulunamadi. Once yukleyin: https://docs.astral.sh/uv/getting-started/installation/"
+    Write-Error "uv not found. Install it first: https://docs.astral.sh/uv/getting-started/installation/"
     exit 1
 }
 
 $RepoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
-Write-Host "mergen kuruluyor ($RepoRoot)..." -ForegroundColor Cyan
+Write-Host "Installing mergen from $RepoRoot..." -ForegroundColor Cyan
 
 uv tool install --force --editable "${RepoRoot}[parse-html,parse-pdf,parse-xlsx,parse-ocr,ml]"
 if ($LASTEXITCODE -ne 0) {
@@ -18,9 +18,9 @@ if ($LASTEXITCODE -ne 0) {
 uv tool update-shell | Out-Null
 
 Write-Host ""
-Write-Host "Kurulum tamamlandi! (Yasin Durak · github.com/yasindev9/mergen)" -ForegroundColor Green
-Write-Host "EVDS3 verisi icin repo kokunde .env.example dosyasini .env olarak kopyalayip anahtarinizi yazabilirsiniz."
-Write-Host "Yeni bir terminal acip herhangi bir klasorde su komutlari yazabilirsiniz:"
-Write-Host "  mergen          -> etkilesimli konsolu acar (mergen>)"
-Write-Host "  mergen shell    -> etkilesimli konsolu acar"
-Write-Host "  mergen help     -> komut listesini gosterir"
+Write-Host "Done! (Yasin Durak · github.com/yasindev9/mergen)" -ForegroundColor Green
+Write-Host "For EVDS3 series, copy .env.example to .env at the repo root and set TCMB_EVDS_API_KEY."
+Write-Host "Open a new terminal and run from any directory:"
+Write-Host "  mergen          -> open interactive mergen> shell"
+Write-Host "  mergen shell    -> open interactive mergen> shell"
+Write-Host "  mergen help     -> list commands"

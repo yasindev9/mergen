@@ -296,7 +296,7 @@ def run_compare_many(
             fund = _resolve_target_fund(ent_repo, ro, q)
             code = fund.primary_code or q.strip().upper()
             if fund.id in seen_ids:
-                raise ConfigError(f"Aynı fon birden fazla kez karşılaştırılamaz: {code}")
+                raise ConfigError(t("compare.duplicate_fund", code=code))
             seen_ids.add(fund.id)
             resolved_funds.append((fund, code))
 

@@ -310,5 +310,17 @@
   "analyze.win_6m": "last 6m",
   "analyze.win_1y": "last 1y",
   "analyze.win_ytd": "YTD",
-  "analyze.win_custom": "custom"
+  "analyze.win_custom": "custom",
+  "compare.duplicate_fund": "Cannot compare the same fund more than once: {code}",
+  "compare.note_diff_profiles": "Comparing different fund profiles: {left_code} ({left_profile}) vs {right_code} ({right_profile}).",
+  "compare.note_diff_snapshots": "Latest PDR dates differ: {left_code} ({left_date}), {right_code} ({right_date}).",
+  "compare.note_missing_pdr": "Portfolio similarity skipped due to missing PDR data: {missing}.",
+  "compare.note_low_corr_days": "Not enough common trading days for return correlation ({days} days; minimum {min_days} required).",
+  "compare.note_short_corr_window": "Daily return correlation was computed over a short window ({days} days).",
+  "profile.short_participation_equity": "Part. Eq.",
+  "profile.short_participation_gold": "Part. Gold",
+  "profile.short_gold": "Gold",
+  "profile.short_foreign_equity": "Foreign Eq.",
+  "profile.short_money_market": "Money Mkt",
+  "profile.short_equity": "Equity"
 }

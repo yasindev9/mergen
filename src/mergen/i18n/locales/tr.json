@@ -310,5 +310,17 @@
   "analyze.win_6m": "son 6 ay",
   "analyze.win_1y": "son 1 yıl",
   "analyze.win_ytd": "yıl başından beri",
-  "analyze.win_custom": "özel aralık"
+  "analyze.win_custom": "özel aralık",
+  "compare.duplicate_fund": "Aynı fon birden fazla kez karşılaştırılamaz: {code}",
+  "compare.note_diff_profiles": "Farklı fon türleri karşılaştırılıyor: {left_code} ({left_profile}) vs {right_code} ({right_profile}).",
+  "compare.note_diff_snapshots": "Portföy rapor tarihleri farklı: {left_code} ({left_date}), {right_code} ({right_date}).",
+  "compare.note_missing_pdr": "Portföy dağılım raporu eksik olduğu için sepet benzerliği atlandı: {missing}.",
+  "compare.note_low_corr_days": "Günlük getiri uyumu için yeterli ortak iş günü yok ({days} gün, en az {min_days} gerekli).",
+  "compare.note_short_corr_window": "Günlük getiri uyumu kısa bir dönem üzerinden hesaplandı ({days} gün).",
+  "profile.short_participation_equity": "Katılım H.",
+  "profile.short_participation_gold": "Kat. Altın",
+  "profile.short_gold": "Altın",
+  "profile.short_foreign_equity": "Yabancı H.",
+  "profile.short_money_market": "Para Piy.",
+  "profile.short_equity": "Hisse"
 }

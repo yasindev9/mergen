@@ -16,6 +16,7 @@ from mergen.analysis.fund_metrics import (
 )
 from mergen.analysis.portfolio_diff import HoldingPosition, compute_hhi
 from mergen.analysis.windows import DateWindow
+from mergen.i18n import t
 
 _MIN_CORR_DAYS = 10
 
@@ -284,8 +285,13 @@ def compare_funds(
     notes: list[str] = []
     if left_sum.profile_label != right_sum.profile_label:
         notes.append(
-            f"Farklı fon türleri karşılaştırılıyor: {left_sum.fund_code} ({left_sum.profile_label})"
-            f" vs {right_sum.fund_code} ({right_sum.profile_label})."
+            t(
+                "compare.note_diff_profiles",
+                left_code=left_sum.fund_code,
+                left_profile=left_sum.profile_label,
+                right_code=right_sum.fund_code,
+                right_profile=right_sum.profile_label,
+            )
         )
     if (
         left_sum.snapshot_date
@@ -293,25 +299,25 @@ def compare_funds(
         and left_sum.snapshot_date != right_sum.snapshot_date
     ):
         notes.append(
-            f"Portföy rapor tarihleri farklı: {left_sum.fund_code} ({left_sum.snapshot_date}), "
-            f"{right_sum.fund_code} ({right_sum.snapshot_date})."
+            t(
+                "compare.note_diff_snapshots",
+                left_code=left_sum.fund_code,
+                left_date=left_sum.snapshot_date,
+                right_code=right_sum.fund_code,
+                right_date=right_sum.snapshot_date,
+            )
         )
     if not has_both_snapshots:
         missing = [
             s.fund_code for s, w in ((left_sum, left_weights), (right_sum, right_weights)) if not w
         ]
-        notes.append(
-            f"Portföy dağılım raporu eksik olduğu için sepet benzerliği atlandı: {missing}."
-        )
+        notes.append(t("compare.note_missing_pdr", missing=missing))
     if corr is None:
         notes.append(
-            f"Günlük getiri uyumu için yeterli ortak iş günü yok ({aligned_days} gün, "
-            f"en az {_MIN_CORR_DAYS} gerekli)."
+            t("compare.note_low_corr_days", days=aligned_days, min_days=_MIN_CORR_DAYS)
         )
     elif aligned_days < 20:
-        notes.append(
-            f"Günlük getiri uyumu kısa bir dönem üzerinden hesaplandı ({aligned_days} gün)."
-        )
+        notes.append(t("compare.note_short_corr_window", days=aligned_days))
 
     return FundComparisonReport(
         window=window,
